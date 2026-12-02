@@ -230,3 +230,38 @@ fn claude_list_and_history_ignore_local_command_and_reminder_blocks() -> Result<
     assert!(!session.to_string().contains("Private"));
     Ok(())
 }
+
+#[test]
+fn claude_paste_wrappers_do_not_become_titles() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let workspace = fixture.cwd();
+    let paste = "<pasted_content id=\"1234\">\nA synthetic pasted transcript\n</pasted_content id=\"1234\">";
+    let mut history = vec![
+        json!({"type":"user","sessionId":"fixture","cwd":workspace,"uuid":"1","parentUuid":null,
+            "message":{"content":paste}}),
+        json!({"type":"assistant","sessionId":"fixture","cwd":workspace,"uuid":"2","parentUuid":"1",
+            "message":{"content":"Answer"}}),
+    ];
+    let source = fixture.claude_fixture(&history)?;
+    let listed = fixture.call(&["list", "--agent", "claude"])?;
+    assert_eq!(listed["sessions"][0]["title"], "Pasted content");
+
+    history.push(
+        json!({"type":"custom-title","sessionId":"fixture","customTitle":"Saved later title"}),
+    );
+    rows(&source, &history)?;
+    let listed = fixture.call(&["list", "--agent", "claude"])?;
+    assert_eq!(listed["sessions"][0]["title"], "Saved later title");
+    let session = fixture.call(&["inspect", "claude:fixture"])?;
+    assert_eq!(session["events"][0]["content"]["text"], paste);
+
+    history[0]["message"]["content"] = json!([
+        {"type":"text","text":paste},
+        {"type":"text","text":"A user question"}
+    ]);
+    history.pop();
+    rows(&source, &history)?;
+    let listed = fixture.call(&["list", "--agent", "claude"])?;
+    assert_eq!(listed["sessions"][0]["title"], "A user question");
+    Ok(())
+}

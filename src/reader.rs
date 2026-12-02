@@ -170,6 +170,7 @@ fn is_transcript(path: &Path, agent: Agent) -> bool {
 pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<SessionRef> {
     let mut reference: Option<SessionRef> = None;
     let mut claude_title = None;
+    let mut claude_paste_seen = false;
     jsonl(path, |reader| {
         let mut buffer = Vec::new();
         let mut total = 0;
@@ -228,10 +229,13 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
                         && string(&row["message"], "role").is_none_or(|role| role == "user")
                     {
                         existing.title = text_parts(&row["message"]["content"])
-                            .find(|text| {
-                                !text.trim().is_empty()
-                                    && !claude_internal_text(text)
-                                    && !claude_summary_text(text)
+                            .find_map(|text| {
+                                if claude_pasted_text(text) {
+                                    claude_paste_seen = true;
+                                    None
+                                } else {
+                                    claude_title_text(text)
+                                }
                             })
                             .map(title_from);
                     }
@@ -286,7 +290,11 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
         }
         Ok(())
     })?;
-    reference.context("supported session metadata not found")
+    let mut reference = reference.context("supported session metadata not found")?;
+    if reference.title.is_none() && claude_paste_seen {
+        reference.title = Some("Pasted content".into());
+    }
+    Ok(reference)
 }
 
 pub fn read(located: &Located) -> Result<Session> {
@@ -397,7 +405,17 @@ pub fn read(located: &Located) -> Result<Session> {
                 Content::Message {
                     role: Role::User,
                     text,
-                } if event.active => Some(title_from(text)),
+                } if event.active => {
+                    if located.reference.agent == Agent::Claude {
+                        if claude_pasted_text(text) {
+                            None
+                        } else {
+                            claude_title_text(text).map(title_from)
+                        }
+                    } else {
+                        Some(title_from(text))
+                    }
+                }
                 _ => None,
             });
     }
@@ -579,6 +597,17 @@ fn claude_summary_text(text: &str) -> bool {
     text.trim_start().starts_with(
         "This session is being continued from a previous conversation that ran out of context.",
     )
+}
+
+fn claude_pasted_text(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix("<pasted_content")
+        .is_some_and(|rest| rest.starts_with([' ', '\t', '>']))
+}
+
+fn claude_title_text(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && !claude_internal_text(text) && !claude_summary_text(text)).then_some(text)
 }
 
 fn claude_user_context(text: &str) -> Option<Content> {

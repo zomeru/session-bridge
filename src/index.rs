@@ -10,7 +10,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-const METADATA_VERSION: u32 = 2;
+const METADATA_VERSION: u32 = 3;
 
 pub struct Index(Connection);
 
