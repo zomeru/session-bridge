@@ -133,6 +133,7 @@ fn checked_client(exe: &Path, database: &Path) -> Result<(PathBuf, tempfile::Tem
         "OpenCode managed configuration prevents an isolated operation"
     );
     let mut temporary = tempfile::Builder::new();
+    temporary.prefix("session-bridge-opencode-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
