@@ -265,3 +265,228 @@ fn claude_paste_wrappers_do_not_become_titles() -> Result<()> {
     assert_eq!(listed["sessions"][0]["title"], "A user question");
     Ok(())
 }
+
+#[test]
+fn search_updates_changed_titles_and_removes_deleted_sessions() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let first = claude_message(&fixture.cwd(), "user", "prompt", None, "Old search title");
+    let source = fixture.claude_fixture(&[first])?;
+    assert_eq!(
+        fixture.call(&["search", "old search"])?["sessions"][0]["id"],
+        "fixture"
+    );
+
+    let second = claude_message(
+        &fixture.cwd(),
+        "user",
+        "prompt",
+        None,
+        "Updated search title",
+    );
+    rows(&source, &[second])?;
+    assert_eq!(
+        fixture.call(&["search", "old search"])?["sessions"],
+        json!([])
+    );
+    assert_eq!(
+        fixture.call(&["search", "updated search"])?["sessions"][0]["title"],
+        "Updated search title"
+    );
+
+    fs::remove_file(source)?;
+    assert_eq!(
+        fixture.call(&["search", "updated search"])?["sessions"],
+        json!([])
+    );
+    assert_eq!(fixture.call(&["index"])?["sessions"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn named_profile_isolates_discovery_and_refuses_duplicate_names() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let alternate = fixture.dir.path().join("alternate claude");
+    let directory = alternate.join("projects/project");
+    fs::create_dir_all(&directory)?;
+    rows(
+        &directory.join("fixture.jsonl"),
+        &[claude_message(
+            &fixture.cwd(),
+            "user",
+            "prompt",
+            None,
+            "Alternate project",
+        )],
+    )?;
+    let path = alternate.to_str().context("profile path is not Unicode")?;
+    let add = ["profile", "add", "alternate", "claude", path];
+    assert_eq!(fixture.call(&add)?["profile"], "alternate");
+    assert!(fixture.call(&add).is_err());
+    assert_eq!(
+        fixture.call(&["list", "--agent", "claude"])?["sessions"],
+        json!([])
+    );
+    let args = ["--profile", "alternate", "list", "--agent", "claude"];
+    assert_eq!(
+        fixture.call(&args)?["sessions"][0]["title"],
+        "Alternate project"
+    );
+    assert_eq!(
+        fixture.call(&["--profile", "alternate", "doctor"])?["claude"]["home"],
+        json!(alternate)
+    );
+    Ok(())
+}
+
+#[test]
+fn sync_preserves_both_branches_and_restores_the_selected_history() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let cwd = fixture.cwd();
+    let prompt = claude_message(&cwd, "user", "1", None, "Initial question");
+    let original = claude_message(&cwd, "assistant", "2", Some("1"), "Original answer");
+    let source = fixture.claude_fixture(&[prompt.clone(), original])?;
+    let initial = fixture.call(&["sync", "link", "claude:fixture", "--name", "example"])?;
+    let repeated = fixture.call(&["sync", "check", "example", "claude:fixture"])?;
+    assert_eq!(repeated["created"], false);
+    assert_eq!(repeated["checkpoint"], initial["checkpoint"]);
+
+    let changed = claude_message(&cwd, "assistant", "3", Some("1"), "Edited answer");
+    rows(&source, &[prompt, changed])?;
+    let current_bytes = fs::read(&source)?;
+    let edited = fixture.call(&["sync", "check", "example", "claude:fixture"])?;
+    assert_eq!(edited["conflict"], true);
+
+    let mut status = fixture.call(&["sync", "status", "example"])?;
+    assert_eq!(status[0]["selected"], true);
+    assert_eq!(status[1]["selected"], false);
+    let checkpoint = edited["checkpoint"]
+        .as_str()
+        .context("missing fork checkpoint")?;
+    fixture.call(&["sync", "select", "example", checkpoint])?;
+    status = fixture.call(&["sync", "status", "example"])?;
+    assert_eq!(status[0]["selected"], false);
+    assert_eq!(status[1]["selected"], true);
+
+    let archive = fixture.dir.path().join("checkpoint.sbridge");
+    let archive = archive.to_str().context("archive path is not Unicode")?;
+    fixture.call(&["sync", "backup", "example", archive])?;
+    assert!(
+        fixture
+            .call(&["sync", "backup", "example", archive])
+            .is_err()
+    );
+    let restore = fixture.call(&["sync", "restore", "restored", archive])?;
+    assert_eq!(restore["checkpoint"], checkpoint);
+    let receipt = fixture.call(&[
+        "sync", "open", "restored", "--to", "claude", "--mode", "handoff",
+    ])?;
+    let file = receipt["handoff"]
+        .as_str()
+        .context("missing handoff path")?;
+    let history: Value = serde_json::from_slice(&fs::read(file)?)?;
+    assert_eq!(history["history"][1]["text"], "Edited answer");
+    assert_eq!(fs::read(source)?, current_bytes);
+    assert_eq!(fs::read_dir(cwd)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn handoff_receipt_can_be_found_after_a_new_invocation() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    fixture.claude_fixture(&[claude_message(
+        &fixture.cwd(),
+        "user",
+        "one",
+        None,
+        "Find my handoff again",
+    )])?;
+    let args = ["handoff", "claude:fixture", "--to", "codex"];
+    let receipt = fixture.call(&args)?;
+    assert_eq!(receipt["status"], "written");
+    assert!(receipt["target_id"].is_null());
+    assert_eq!(fixture.call(&["transfers"])?[0], receipt);
+    let id = receipt["operation"]
+        .as_str()
+        .context("missing operation ID")?;
+    assert_eq!(fixture.call(&["recover", id])?, receipt);
+    assert_eq!(fixture.call(&args)?, receipt);
+    Ok(())
+}
+
+#[test]
+#[ignore = "set SESSION_BRIDGE_TEST_CODEX to a supported Codex executable"]
+fn live_cli_round_trip_codex_import_and_claude_handoff() -> Result<()> {
+    live_cli_round_trip("codex", "SESSION_BRIDGE_TEST_CODEX")
+}
+
+#[test]
+#[ignore = "set SESSION_BRIDGE_TEST_OPENCODE to an OpenCode v2.2.6 executable"]
+fn live_cli_round_trip_opencode_import_and_claude_handoff() -> Result<()> {
+    live_cli_round_trip("opencode", "SESSION_BRIDGE_TEST_OPENCODE")
+}
+
+fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
+    let executable = std::env::var_os(variable).with_context(|| format!("set {variable}"))?;
+    let fixture = Sandbox::new()?;
+    let cwd = fixture.cwd();
+    let source = fixture.claude_fixture(&[
+        claude_message(&cwd, "user", "prompt", None, "Synthetic question λ"),
+        claude_message(
+            &cwd,
+            "assistant",
+            "reply",
+            Some("prompt"),
+            "Synthetic answer 甲",
+        ),
+    ])?;
+    let before = fs::read(&source)?;
+    let variable = format!("SESSION_BRIDGE_{}_EXE", agent.to_ascii_uppercase());
+    let call = |args: &[&str]| {
+        decode(
+            fixture
+                .command(args)
+                .env(&variable, &executable)
+                .env("OPENCODE_DB", fixture.dir.path().join("open.db"))
+                .output()?,
+        )
+    };
+    let args = ["convert", "claude:fixture", "--to", agent];
+    let receipt = call(&args)?;
+    assert_eq!(receipt["status"], "written");
+    assert_eq!(receipt["cwd"], json!(cwd.canonicalize()?));
+    assert_eq!(call(&args)?, receipt);
+    let target = receipt["target_id"].as_str().context("missing native ID")?;
+    let key = format!("{agent}:{target}");
+    let resume = call(&["resume", &key, "--print-command"])?;
+    assert_eq!(resume["args"][1], target);
+    assert_eq!(
+        fs::canonicalize(resume["cwd"].as_str().context("missing resume workspace")?)?,
+        cwd.canonicalize()?
+    );
+    assert_eq!(resume["launched"], false);
+
+    let receipt = call(&["handoff", &key, "--to", "claude"])?;
+    assert!(receipt["target_id"].is_null());
+    let path = receipt["handoff"]
+        .as_str()
+        .context("missing handoff path")?;
+    let handoff: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(
+        handoff["history"][0],
+        json!({"role":"user","text":"Synthetic question λ"})
+    );
+    assert_eq!(
+        handoff["history"][1],
+        json!({"role":"assistant","text":"Synthetic answer 甲"})
+    );
+    assert_eq!(fs::read(source)?, before);
+    assert_eq!(fs::read_dir(cwd)?.count(), 0);
+    Ok(())
+}
+
+fn claude_message(cwd: &Path, role: &str, id: &str, parent: Option<&str>, text: &str) -> Value {
+    json!({
+        "type": role, "uuid": id, "parentUuid": parent,
+        "sessionId": "fixture", "cwd": cwd, "message": {"role": role, "content": text}
+    })
+}
