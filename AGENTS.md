@@ -1,6 +1,6 @@
 # Session Bridge development
 
-Read [progress](implementation_plans/rust-rewrite/progress.md) and the relevant phase before changing the Rust implementation. Keep new code at the root and preserve the Python reference tree. Use synthetic or disposable native homes for tests. Check formatting, Clippy and the test suite with the pinned toolchain.
+When local implementation plans are available, read `implementation_plans/rust-rewrite/progress.md` and the relevant phase before changing the Rust implementation. Keep new code at the root. Leave `session-bridge-py/` and `implementation_plans/` untracked. Use synthetic or disposable native homes for tests. Check formatting, Clippy and the test suite with the pinned toolchain.
 
 <!-- CODEGRAPH_START -->
 ## CodeGraph

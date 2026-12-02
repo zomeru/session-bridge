@@ -12,7 +12,7 @@
 | macOS Apple Silicon desktop | Setup and verification procedure prepared. No results from a Mac host. |
 | Other release platforms | Native builds and installation checks are configured in CI. See the migration ledger for executed checks. |
 
-See the [migration compatibility ledger](../implementation_plans/rust-rewrite/compatibility-matrix.md) for exact version and interface evidence.
+The Windows protocol probe used the packaged Codex App Server 0.173.0-alpha.4.1 in a disposable Windows profile. The WSL2 probe used Codex CLI 0.171.0.
 
 ## Windows 11 and WSL2
 

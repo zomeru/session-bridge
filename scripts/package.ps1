@@ -43,7 +43,7 @@ try {
     [void][IO.Directory]::CreateDirectory($content)
     try {
         Copy-Item -LiteralPath $Binary -Destination (Join-Path $content $binaryName)
-        Copy-Item -LiteralPath @('README.md', 'LICENSE', 'CHANGELOG.md') -Destination $content
+        Copy-Item -LiteralPath @('README.md', 'LICENSE', 'LICENSE-UPSTREAM', 'CHANGELOG.md') -Destination $content
         $installer = if ($windows) { 'install.ps1' } else { 'install.sh' }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $installer) -Destination $content
         $notices = @(
@@ -80,7 +80,7 @@ try {
         if ($windows) {
             Compress-Archive -Path (Join-Path $content '*') -DestinationPath $candidate
         } else {
-            tar -czf $candidate -C $content $binaryName $installer LICENSE README.md CHANGELOG.md THIRD-PARTY-NOTICES.md licenses
+            tar -czf $candidate -C $content $binaryName $installer LICENSE LICENSE-UPSTREAM README.md CHANGELOG.md THIRD-PARTY-NOTICES.md licenses
             if ($LASTEXITCODE -ne 0) { throw 'Could not build release archive' }
         }
         $hash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()

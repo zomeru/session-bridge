@@ -12,6 +12,7 @@ on:
       - 'rust-toolchain.toml'
       - 'deny.toml'
       - 'LICENSE'
+      - 'LICENSE-UPSTREAM'
       - 'README.md'
       - 'CHANGELOG.md'
   pull_request:
@@ -72,8 +73,8 @@ jobs:
           cargo doc --locked --workspace --no-deps
           cargo package --locked
           package_contents=$(cargo package --locked --list)
-          if grep -q '^session-bridge-py/' <<< "$package_contents"; then
-            echo 'Python reference escaped the Cargo package allowlist'
+          if grep -Eq '^(session-bridge-py|implementation_plans)/' <<< "$package_contents"; then
+            echo 'A local reference directory escaped the Cargo package allowlist'
             exit 1
           fi
 

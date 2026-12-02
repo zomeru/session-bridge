@@ -20,6 +20,5 @@ Install from a native artifact with the [shell or PowerShell installer](docs/rel
 - [Windows and WSL2, plus Apple Silicon verification](docs/compatibility.md)
 - [Architecture, session format, and development](docs/architecture.md)
 - [Release process](docs/releasing.md)
-- [Migration, upstream parity, and requirements](implementation_plans/rust-rewrite/README.md)
 
-The original Python project is preserved in [session-bridge-py](session-bridge-py) at [upstream revision 00f802f](https://github.com/pma1999/session-bridge/tree/00f802f52a3a2a91cdbd76a949a859ae7dc76070). Session Bridge is distributed under the [MIT License](LICENSE), including Pablo Miguel Argudo’s upstream copyright notice.
+Session Bridge is distributed under Zomer Gregorio’s [MIT License](LICENSE). The original Python project is available at [upstream revision 00f802f](https://github.com/pma1999/session-bridge/tree/00f802f52a3a2a91cdbd76a949a859ae7dc76070). A local copy can live in the ignored `session-bridge-py/` directory. Pablo Miguel Argudo’s copyright and license are in the [upstream notice](LICENSE-UPSTREAM).

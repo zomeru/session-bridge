@@ -1,3 +1,5 @@
 /target/
 /dist/
 /.codegraph/
+/session-bridge-py/
+/implementation_plans/

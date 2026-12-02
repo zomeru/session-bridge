@@ -29,6 +29,6 @@ cargo build --locked --release
 cargo package --locked
 ```
 
-Tests use disposable native homes and synthetic histories. Isolated native client probes and WSL interop are separate from the ordinary suite. Benchmark comparisons with the upstream implementation use the optional Python harness. [Benchmark methodology](../implementation_plans/rust-rewrite/benchmarks.md) · [Platform checks](compatibility.md) · [Release preparation](releasing.md)
+Tests use disposable native homes and synthetic histories. Isolated native client probes and WSL interop are separate from the ordinary suite. Benchmark comparisons with the upstream implementation use the optional `benches/compare.py` harness. Run it with `--help` for inputs and options. [Platform checks](compatibility.md) · [Release preparation](releasing.md)
 
 The preserved upstream reference includes its own setup and testing documentation. Its Python files and workflows are excluded from the Rust package and routine Rust CI.
