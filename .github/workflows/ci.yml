@@ -12,7 +12,7 @@ on:
       - 'rust-toolchain.toml'
       - 'deny.toml'
       - 'LICENSE'
-      - 'LICENSE-UPSTREAM'
+      - 'NOTICE'
       - 'README.md'
       - 'CHANGELOG.md'
   pull_request:
