@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if git diff --cached --quiet -- '*.rs' Cargo.toml rust-toolchain.toml; then
+    exit 0
+fi
+cargo fmt --all --check

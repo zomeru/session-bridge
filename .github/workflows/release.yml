@@ -1,0 +1,139 @@
+name: Release candidate
+on:
+  workflow_dispatch:
+    inputs:
+      create_draft:
+        description: Create a GitHub draft for an approved version tag
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Package and smoke test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: macos-15, target: aarch64-apple-darwin }
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select and verify the native Rust toolchain
+        shell: bash
+        run: |
+          version=$(awk -F '"' '/^channel/ { print $2 }' rust-toolchain.toml)
+          rustup toolchain install "$version-$TARGET" --profile minimal
+          rustup override set "$version-$TARGET"
+          test "$(rustc -vV | awk '/^host:/ { gsub(/\r/, "", $2); print $2 }')" = "$TARGET"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build, package and exercise the installer
+        shell: pwsh
+        run: |
+          if ($IsWindows) { $env:RUSTFLAGS = '-C target-feature=+crt-static' }
+          if ($IsMacOS) { $env:MACOSX_DEPLOYMENT_TARGET = '11.0' }
+          cargo build --locked --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          $archive = & ./scripts/package.ps1 -Target $env:TARGET
+          if ($IsWindows) {
+            & ./scripts/smoke-install.ps1 -Archive $archive -Checksums "$archive.sha256"
+          } else {
+            & ./scripts/smoke-install.sh $archive "$archive.sha256"
+            if ($LASTEXITCODE -ne 0) { throw 'Release install smoke failed' }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/session-bridge-*
+          if-no-files-found: error
+          retention-days: 14
+
+  candidate:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Verify the complete release candidate
+        shell: bash
+        env:
+          CREATE_DRAFT: ${{ inputs.create_draft }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "zomeru-session-bridge") | .version')
+          if [[ $CREATE_DRAFT == true && $GITHUB_REF != "refs/tags/v$version" ]]; then
+            echo "Draft creation requires the existing v$version tag"
+            exit 1
+          fi
+          cd dist
+          assets=(
+            "session-bridge-v$version-x86_64-unknown-linux-gnu.tar.gz"
+            "session-bridge-v$version-aarch64-unknown-linux-gnu.tar.gz"
+            "session-bridge-v$version-x86_64-pc-windows-msvc.zip"
+            "session-bridge-v$version-aarch64-pc-windows-msvc.zip"
+            "session-bridge-v$version-aarch64-apple-darwin.tar.gz"
+          )
+          checksums=()
+          for asset in "${assets[@]}"; do
+            test -f "$asset"
+            checksums+=("$asset.sha256")
+          done
+          sha256sum --check --strict "${checksums[@]}"
+          sha256sum "${assets[@]}" > SHA256SUMS
+          rm "${checksums[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    if: inputs.create_draft
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-candidate
+          path: dist
+      - name: Create GitHub draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --generate-notes --title "$GITHUB_REF_NAME" SHA256SUMS session-bridge-v*
