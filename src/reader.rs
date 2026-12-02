@@ -106,6 +106,14 @@ fn next_record(
 }
 
 pub fn discover(agent: Agent, home: &Path) -> Scan {
+    discover_with(agent, home, metadata)
+}
+
+pub(crate) fn discover_with(
+    agent: Agent,
+    home: &Path,
+    mut load: impl FnMut(Agent, &Path, bool) -> Result<SessionRef>,
+) -> Scan {
     if agent == Agent::Opencode {
         return crate::opencode::discover(home);
     }
@@ -138,7 +146,7 @@ pub fn discover(agent: Agent, home: &Path) -> Scan {
                 continue;
             }
             let path = entry.into_path();
-            match metadata(agent, &path, archived) {
+            match load(agent, &path, archived) {
                 Ok(reference) => scan.sessions.push(Located { reference, path }),
                 Err(_) => scan.skipped += 1,
             }
