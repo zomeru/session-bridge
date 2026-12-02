@@ -66,7 +66,10 @@ fn jsonl(path: &Path, parse: impl FnOnce(&mut dyn BufRead) -> Result<()>) -> Res
         "session file changed before read"
     );
     let input: Box<dyn Read> = if path.extension().is_some_and(|suffix| suffix == "zst") {
-        Box::new(zstd::stream::read::Decoder::new(file).context("invalid compressed session")?)
+        let mut decoder =
+            zstd::stream::read::Decoder::new(file).context("invalid compressed session")?;
+        decoder.window_log_max(27)?;
+        Box::new(decoder)
     } else {
         Box::new(file)
     };
@@ -165,7 +168,7 @@ fn is_transcript(path: &Path, agent: Agent) -> bool {
 }
 
 pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<SessionRef> {
-    let mut reference = None;
+    let mut reference: Option<SessionRef> = None;
     jsonl(path, |reader| {
         let mut buffer = Vec::new();
         let mut total = 0;
@@ -204,6 +207,24 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
                     break;
                 }
                 Agent::Codex => {
+                    if let Some(ref mut existing) = reference {
+                        let payload = &row["payload"];
+                        let text = if row["type"] == "response_item"
+                            && payload["type"] == "message"
+                            && payload["role"] == "user"
+                        {
+                            first_text(&payload["content"])
+                        } else if row["type"] == "event_msg" && payload["type"] == "user_message" {
+                            string(payload, "message")
+                        } else {
+                            None
+                        };
+                        if let Some(text) = text.filter(|text| !codex_injected_context(text)) {
+                            existing.title = Some(title_from(text));
+                            break;
+                        }
+                        continue;
+                    }
                     ensure!(
                         row["type"] == "session_meta",
                         "unsupported Codex rollout header"
@@ -220,7 +241,12 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
                         parent_id: string(meta, "forked_from_id").map(str::to_owned),
                         archived,
                     });
-                    break;
+                    if reference
+                        .as_ref()
+                        .is_some_and(|reference| reference.title.is_some())
+                    {
+                        break;
+                    }
                 }
                 Agent::Opencode => bail!("OpenCode uses a database"),
             }
@@ -245,7 +271,7 @@ pub fn read(located: &Located) -> Result<Session> {
         let mut total = 0;
         let mut nodes = HashMap::new();
         let mut leaf = None;
-        let mut codex_rollbacks = Vec::new();
+        let mut codex_rollback = false;
         let mut first = true;
         while let Some(row) = next_record(reader, &mut buffer, &mut total)? {
             match located.reference.agent {
@@ -290,7 +316,7 @@ pub fn read(located: &Located) -> Result<Session> {
                         bail!("multiple Codex headers in one rollout");
                     }
                     if row["payload"]["type"] == "thread_rolled_back" {
-                        codex_rollbacks.push(session.events.len());
+                        codex_rollback = true;
                     }
                     codex(&row, &mut session);
                 }
@@ -323,7 +349,7 @@ pub fn read(located: &Located) -> Result<Session> {
                 }
             }
         }
-        if !codex_rollbacks.is_empty() {
+        if codex_rollback {
             session
                 .warnings
                 .push("Codex rollback detected. Retained history cannot be inferred safely".into());
@@ -356,6 +382,12 @@ fn claude(row: &Value, session: &mut Session) {
     let mut add = |content| add_event(session, content, timestamp, id, parent);
     match kind {
         "user" | "assistant" if row["isMeta"] != true => {
+            if string(&row["message"], "role").is_some_and(|role| role != kind) {
+                add(Content::Omission {
+                    source: "claude_inconsistent_message_role".into(),
+                });
+                return;
+            }
             let role = if kind == "user" {
                 Role::User
             } else {
@@ -409,6 +441,13 @@ fn codex(row: &Value, session: &mut Session) {
     match kind {
         "response_item" => match string(payload, "type") {
             Some("message") => match string(payload, "role") {
+                Some("user")
+                    if first_text(&payload["content"]).is_some_and(codex_injected_context) =>
+                {
+                    add(Content::Omission {
+                        source: "codex_injected_context".into(),
+                    });
+                }
                 Some("user") => blocks(&payload["content"], Role::User, &mut add),
                 Some("assistant") => blocks(&payload["content"], Role::Assistant, &mut add),
                 _ => add(Content::Omission {
@@ -456,6 +495,24 @@ fn codex(row: &Value, session: &mut Session) {
         }
         _ => {}
     }
+}
+
+fn codex_injected_context(text: &str) -> bool {
+    let start = text.trim_start();
+    start.starts_with("# AGENTS.md instructions for ")
+        || [
+            "environment_context",
+            "user_instructions",
+            "developer_instructions",
+            "permissions instructions",
+        ]
+        .iter()
+        .any(|name| {
+            start
+                .strip_prefix('<')
+                .and_then(|text| text.strip_prefix(name))
+                .is_some_and(|body| body.starts_with(['>', ' ', '\t', '\n']))
+        })
 }
 
 pub(crate) fn blocks(value: &Value, role: Role, add: &mut impl FnMut(Content)) {

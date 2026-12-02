@@ -9,7 +9,7 @@ rust-version = "1.100"
 authors = ["zomeru"]
 license = "MIT"
 description = "Local coding-session discovery, conversion, and context handoff"
-include = ["src/**", "tests/**", "LICENSE", "README.md", "Cargo.toml", "Cargo.lock"]
+include = ["src/**", "tests/**", "LICENSE", "README.md", "docs/**", "CHANGELOG.md", "Cargo.toml", "Cargo.lock"]
 default-run = "session-bridge"
 
 [lib]
@@ -33,6 +33,7 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
 zstd = "0.13"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints.rust]
 unsafe_code = "forbid"

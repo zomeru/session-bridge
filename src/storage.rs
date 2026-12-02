@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufReader, BufWriter, Read, Seek, Write},
     path::Path,
 };
 
@@ -52,6 +52,13 @@ pub(crate) fn private_file(path: &Path) -> Result<File> {
         options.mode(0o600);
     }
     options.open(path).context("could not open bridge state")
+}
+
+pub fn lock_private(path: &Path) -> Result<File> {
+    let file = private_file(path)?;
+    file.try_lock()
+        .context("bridge state is busy; try again after the other operation finishes")?;
+    Ok(file)
 }
 
 pub fn atomic(
@@ -135,6 +142,10 @@ pub fn import(path: &Path) -> Result<Session> {
     let mut magic = [0; ARCHIVE_MAGIC.len()];
     file.read_exact(&mut magic)
         .context("invalid archive header")?;
+    if magic.starts_with(b"PK\x03\x04") {
+        file.rewind()?;
+        return crate::legacy::read(file);
+    }
     ensure!(
         &magic == ARCHIVE_MAGIC,
         "unsupported archive format or version"

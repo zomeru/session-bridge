@@ -238,20 +238,13 @@ fn credential(token: &str) -> bool {
 
 fn scrub(text: &str, count: &mut usize) -> String {
     let mut output = String::with_capacity(text.len());
+    let mut private_key = false;
     for sentence in text.split_inclusive('\n') {
-        let lower = sentence.trim_start().to_ascii_lowercase();
-        if [
-            "authorization:",
-            "api_key=",
-            "api-key:",
-            "anthropic_api_key=",
-            "openai_api_key=",
-            "access_token=",
-            "refresh_token=",
-        ]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-        {
+        let lower = sentence.to_ascii_lowercase();
+        let key_start = lower.contains("-----begin ") && lower.contains("private key-----");
+        let key_end = lower.contains("-----end ") && lower.contains("private key-----");
+        if private_key || key_start || sensitive_assignment(&lower) {
+            private_key = (private_key || key_start) && !key_end;
             output.push_str("[redacted credential]");
             if sentence.ends_with('\n') {
                 output.push('\n');
@@ -276,6 +269,28 @@ fn scrub(text: &str, count: &mut usize) -> String {
         }
     }
     output
+}
+
+fn sensitive_assignment(line: &str) -> bool {
+    [
+        "authorization",
+        "api_key",
+        "api-key",
+        "anthropic_api_key",
+        "openai_api_key",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "aws_secret_access_key",
+        "password",
+    ]
+    .into_iter()
+    .any(|key| {
+        line.match_indices(key).any(|(offset, key)| {
+            let suffix = line[offset + key.len()..].trim_start_matches(['"', '\'', ' ', '\t']);
+            suffix.starts_with([':', '='])
+        })
+    })
 }
 
 #[cfg(test)]

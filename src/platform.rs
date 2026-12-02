@@ -136,18 +136,146 @@ pub fn wsl_identity(distro: &str) -> Result<WslIdentity> {
     user.args(["id", "-un"]);
     let user = single_line(successful_output(&mut user, "read WSL user")?)?;
 
-    let mut home = wsl_exec(Some(distro))?;
-    home.args(["printenv", "HOME"]);
-    let home = single_line(successful_output(&mut home, "read WSL home directory")?)?;
+    Ok(WslIdentity {
+        distribution: distro.to_owned(),
+        user,
+        home: wsl_home(distro)?,
+    })
+}
+
+fn wsl_home(distro: &str) -> Result<String> {
+    let mut command = wsl_exec(Some(distro))?;
+    command.args(["printenv", "HOME"]);
+    let home = single_line(successful_output(&mut command, "read WSL home directory")?)?;
     ensure!(
         home.starts_with('/'),
         "WSL reported a relative home directory"
     );
-    Ok(WslIdentity {
-        distribution: distro.to_owned(),
-        user,
-        home,
+    Ok(home)
+}
+
+/// Read metadata through an explicitly selected distro's companion executable.
+pub fn wsl_inventory(distro: &str, companion: Option<&Path>, argv: &[OsString]) -> Result<Value> {
+    validate_distro(distro)?;
+    validate_inventory_args(argv)?;
+    let installed;
+    let companion = match companion {
+        Some(path) => {
+            ensure!(
+                absolute_wsl_argument(path.as_os_str()),
+                "WSL companion must be an absolute Linux path"
+            );
+            path.as_os_str()
+        }
+        None => {
+            installed = find_wsl_companion(distro)?;
+            installed.as_os_str()
+        }
+    };
+    let mut command = wsl_exec(Some(distro))?;
+    command.arg(companion).arg("--json").args(argv);
+    let (status, output) = capture_command(
+        &mut command,
+        "Query WSL companion",
+        Duration::from_secs(30),
+        8 * 1024 * 1024,
+    )?;
+    ensure!(
+        status.success(),
+        "WSL companion failed ({status}). Check that session-bridge is installed in the selected distro."
+    );
+    inventory_response(&output)
+}
+
+fn find_wsl_companion(distro: &str) -> Result<OsString> {
+    let home = wsl_home(distro)?;
+    let candidate = format!("{}/.local/bin/session-bridge", home.trim_end_matches('/'));
+    let mut probe = wsl_exec(Some(distro))?;
+    probe.args(["test", "-x", &candidate]);
+    let (status, _) = bounded_output(&mut probe, "find WSL companion")?;
+    Ok(if status.success() {
+        candidate.into()
+    } else {
+        "session-bridge".into()
     })
+}
+
+fn validate_inventory_args(argv: &[OsString]) -> Result<()> {
+    let (action, args) = argv
+        .split_first()
+        .context("missing WSL inventory command")?;
+    ensure!(
+        matches!(action.to_str(), Some("list" | "doctor")),
+        "WSL inventory only supports list and doctor"
+    );
+    ensure!(args.len() <= 32, "too many WSL inventory arguments");
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--archived" | "--include-children") if action == "list" => {}
+            Some("--agent") if action == "list" => {
+                ensure!(
+                    matches!(
+                        rest.next().and_then(|value| value.to_str()),
+                        Some("claude" | "codex" | "opencode")
+                    ),
+                    "invalid WSL inventory agent"
+                );
+            }
+            Some("--profile") => {
+                ensure!(
+                    rest.next().is_some_and(|value| {
+                        let bytes = value.as_encoded_bytes();
+                        bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+                            && bytes.len() <= 64
+                            && bytes.iter().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                            })
+                    }),
+                    "invalid WSL inventory profile"
+                );
+            }
+            Some("--cwd") if action == "list" => {
+                ensure!(
+                    rest.next()
+                        .is_some_and(|value| absolute_wsl_argument(value)),
+                    "WSL inventory cwd must be an absolute Linux path"
+                );
+            }
+            Some("--data-dir") => {
+                ensure!(
+                    rest.next()
+                        .is_some_and(|value| absolute_wsl_argument(value)),
+                    "WSL inventory data directory must be an absolute Linux path"
+                );
+            }
+            _ => bail!("unsupported WSL inventory argument"),
+        }
+    }
+    Ok(())
+}
+
+fn absolute_wsl_argument(value: &OsStr) -> bool {
+    let bytes = value.as_encoded_bytes();
+    bytes.starts_with(b"/")
+        && bytes.len() <= 4096
+        && !bytes
+            .iter()
+            .any(|byte| matches!(byte, b'\0' | b'\r' | b'\n'))
+}
+
+fn inventory_response(output: &[u8]) -> Result<Value> {
+    let mut response: Value = serde_json::from_slice(output)
+        .map_err(|_| anyhow::anyhow!("WSL companion returned invalid JSON"))?;
+    ensure!(
+        response["schema_version"].as_u64() == Some(1),
+        "WSL companion protocol version is unsupported"
+    );
+    ensure!(
+        response["ok"].as_bool() == Some(true) && response["data"].is_object(),
+        "WSL companion returned an unsuccessful or incomplete response"
+    );
+    Ok(response["data"].take())
 }
 
 /// Translate through the selected distro so custom mounts are resolved by WSL.
@@ -320,17 +448,14 @@ fn decode_output(bytes: Vec<u8>) -> Result<String> {
         } else {
             (bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(&bytes), false)
         };
-        ensure!(bytes.len() % 2 == 0, "incomplete UTF-16 response from WSL");
-        let units: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|pair| {
-                if big_endian {
-                    u16::from_be_bytes([pair[0], pair[1]])
-                } else {
-                    u16::from_le_bytes([pair[0], pair[1]])
-                }
-            })
-            .collect();
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        ensure!(remainder.is_empty(), "incomplete UTF-16 response from WSL");
+        let decode = if big_endian {
+            u16::from_be_bytes
+        } else {
+            u16::from_le_bytes
+        };
+        let units: Vec<_> = pairs.iter().copied().map(decode).collect();
         String::from_utf16(&units).context("invalid UTF-16 response from WSL")
     } else {
         String::from_utf8(bytes).context("invalid UTF-8 response from WSL")
@@ -379,7 +504,7 @@ pub(crate) fn capture_command(
                 let result = stdout.take(output_limit + 1).read_to_end(&mut output);
                 let _ = sender.send(result.map(|_| output));
             })
-            .context("cannot start WSL output reader")?;
+            .context("cannot start child output reader")?;
 
         let deadline = Instant::now() + timeout;
         let status = loop {
@@ -410,6 +535,31 @@ pub(crate) fn capture_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_companion_permits_only_inventory_and_validates_its_envelope() -> Result<()> {
+        let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        validate_inventory_args(&args(&[
+            "list",
+            "--agent",
+            "codex",
+            "--cwd",
+            "/tmp/with spaces",
+        ]))?;
+        validate_inventory_args(&args(&["doctor", "--profile", "wsl-dev"]))?;
+        assert!(validate_inventory_args(&args(&["resume", "unknown"])).is_err());
+        assert!(validate_inventory_args(&args(&["doctor", "--agent", "codex"])).is_err());
+        assert!(validate_inventory_args(&args(&["list", "--cwd", "relative"])).is_err());
+        assert!(validate_inventory_args(&args(&["list", "--profile", "--archived"])).is_err());
+        assert_eq!(
+            inventory_response(br#"{"schema_version":1,"ok":true,"data":{"sessions":[]}}"#)?,
+            json!({"sessions":[]})
+        );
+        assert!(inventory_response(br#"{"schema_version":2,"ok":true,"data":{}}"#).is_err());
+        assert!(inventory_response(br#"{"schema_version":1,"ok":false,"data":{}}"#).is_err());
+        assert!(inventory_response(br#"{"schema_version":1,"ok":true}"#).is_err());
+        Ok(())
+    }
 
     #[test]
     fn respects_session_store_overrides() -> Result<()> {

@@ -1,6 +1,6 @@
 use crate::{
     model::{Agent, Context as History, ProjectedMessage, Session},
-    storage::{atomic, hash, private_directory, private_file},
+    storage::{atomic, hash, lock_private, private_directory},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,8 @@ pub struct Receipt {
     pub status: Status,
     pub target_id: Option<String>,
     pub handoff: Option<PathBuf>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -110,6 +112,7 @@ struct Handoff<'a> {
     target: Agent,
     workspace_hint: &'a Path,
     history: &'a [ProjectedMessage],
+    projection: &'a Preview,
 }
 
 impl Plan {
@@ -117,17 +120,22 @@ impl Plan {
         &self,
         data: &Path,
         new_copy: bool,
-        write_native: impl FnOnce(&Path, &[ProjectedMessage], Uuid) -> Result<String>,
+        destination: Option<&Path>,
+        native: impl FnOnce(&Path, &[ProjectedMessage], Uuid, bool) -> Result<Option<String>>,
     ) -> Result<Receipt> {
         ensure!(
             !self.messages.is_empty(),
             "there are no transferable messages"
         );
         if self.preview.mode == Mode::Native {
-            ensure!(
-                self.preview.native_available,
-                "native import unavailable for Claude; use --mode handoff"
-            );
+            if !self.preview.native_available {
+                let reason = self
+                    .preview
+                    .warnings
+                    .last()
+                    .map_or("native import capability unavailable", String::as_str);
+                bail!("{reason}");
+            }
             ensure!(
                 self.preview.warnings.is_empty(),
                 "source history has unresolved fidelity warnings; inspect it or use --mode handoff"
@@ -146,8 +154,7 @@ impl Plan {
         private_directory(data)?;
         let journal = data.join("transfers");
         private_directory(&journal)?;
-        let lock = private_file(&journal.join("journal.lock"))?;
-        lock.try_lock().context("another transfer is in progress")?;
+        let _lock = lock_private(&journal.join("journal.lock"))?;
         let copy = new_copy.then(Uuid::new_v4);
         let key = hash(&serde_json::to_vec(&(
             &self.preview.source,
@@ -155,19 +162,21 @@ impl Plan {
             self.preview.mode,
             &cwd,
             &self.messages,
+            destination,
             copy,
         ))?);
         let path = journal.join(format!("{key}.json"));
-        let mut receipt = if path.exists() {
+        let previous = path.exists();
+        let mut receipt = if previous {
             let receipt = read_receipt(&path)?;
             if receipt.status == Status::Written {
+                if receipt.mode == Mode::Handoff {
+                    ensure!(
+                        receipt.handoff.as_deref().is_some_and(Path::is_file),
+                        "handoff file is missing; use --new-copy to make a replacement"
+                    );
+                }
                 return Ok(receipt);
-            }
-            if receipt.mode == Mode::Native {
-                bail!(
-                    "operation {} has an unresolved native write; run recover to inspect its journal",
-                    receipt.operation
-                );
             }
             receipt
         } else {
@@ -180,6 +189,7 @@ impl Plan {
                 status: Status::Prepared,
                 target_id: None,
                 handoff: None,
+                warnings: self.preview.warnings.clone(),
             };
             write_receipt(&path, &receipt, false)?;
             receipt
@@ -200,6 +210,7 @@ impl Plan {
                                 target: self.preview.target,
                                 workspace_hint: &cwd,
                                 history: &self.messages,
+                                projection: &self.preview,
                             },
                         )?;
                         Ok(())
@@ -208,19 +219,27 @@ impl Plan {
                 receipt.handoff = Some(name);
             }
             Mode::Native => {
-                receipt.target_id = Some(
-                    write_native(&cwd, &self.messages, receipt.operation).with_context(|| {
+                let result = native(&cwd, &self.messages, receipt.operation, previous)
+                    .with_context(|| {
                         format!(
                             "native operation {} did not complete verification",
                             receipt.operation
                         )
-                    })?,
-                );
+                    })?;
+                receipt.target_id = Some(result.with_context(|| format!(
+                    "operation {} has an unresolved native write; run recover to inspect its journal",
+                    receipt.operation,
+                ))?);
             }
         }
         receipt.status = Status::Written;
         write_receipt(&path, &receipt, true)?;
         Ok(receipt)
+    }
+
+    pub fn native_unavailable(&mut self, reason: String) {
+        self.preview.native_available = false;
+        self.preview.warnings.push(reason);
     }
 
     pub fn preview(&self) -> &Preview {
@@ -267,4 +286,64 @@ pub fn recover(data: &Path, operation: Uuid) -> Result<Receipt> {
         .find(|receipt| receipt.operation == operation)
         .context("transfer operation not found")?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Content, Event, Role, SCHEMA_VERSION, SessionRef};
+
+    #[test]
+    fn interrupted_transfer_only_reconciles_in_the_original_destination() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let data = scratch.path().join("bridge");
+        let source = Session {
+            schema_version: SCHEMA_VERSION,
+            source: SessionRef {
+                agent: Agent::Claude,
+                id: "source".into(),
+                title: None,
+                cwd: scratch.path().to_owned(),
+                version: None,
+                parent_id: None,
+                archived: false,
+            },
+            events: vec![Event {
+                content: Content::Message {
+                    role: Role::User,
+                    text: "fixture".into(),
+                },
+                active: true,
+                source_id: None,
+                parent_id: None,
+                timestamp: None,
+            }],
+            warnings: vec![],
+        };
+        let stage = plan(&source, Agent::Codex, Mode::Native, History::Current, None)?;
+        let target = data.join("one");
+        let interrupted = stage.execute(&data, false, Some(&target), |_, _, _, reconcile| {
+            assert!(!reconcile);
+            bail!("simulated client exit after external commit")
+        });
+        assert!(interrupted.is_err());
+        let pending = &receipts(&data)?[0];
+        assert_eq!(pending.status, Status::Prepared);
+
+        let finalized = stage.execute(&data, false, Some(&target), |_, _, id, reconcile| {
+            assert!(reconcile);
+            assert_eq!(id, pending.operation);
+            Ok(Some("native-1".into()))
+        })?;
+        assert_eq!(finalized.status, Status::Written);
+        let second = data.join("two");
+        let different = stage.execute(&data, false, Some(&second), |_, _, id, reconcile| {
+            assert!(!reconcile);
+            assert_ne!(id, pending.operation);
+            Ok(Some("native-2".into()))
+        })?;
+        assert_eq!(different.target_id.as_deref(), Some("native-2"));
+        assert_eq!(receipts(&data)?.len(), 2);
+        Ok(())
+    }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    model::{Content, Session},
+    model::{Context as History, Session},
     storage::{hash, private_directory, private_file},
 };
 use anyhow::{Context, Result, ensure};
@@ -103,6 +103,13 @@ impl Sync {
             let previous: Session =
                 serde_json::from_slice(&previous).context("sync checkpoint is damaged")?;
             let previous = event_hashes(&previous)?;
+            if hashes == previous {
+                return Ok(Capture {
+                    checkpoint: current.clone(),
+                    created: false,
+                    conflict: false,
+                });
+            }
             hashes.starts_with(&previous).then_some(current.as_str())
         } else {
             None
@@ -172,17 +179,17 @@ impl Sync {
 
 fn event_hashes(session: &Session) -> Result<Vec<String>> {
     session
-        .events
+        .project(History::All)?
+        .messages
         .iter()
-        .filter(|event| event.active && !matches!(event.content, Content::Omission { .. }))
-        .map(|event| Ok(hash(&serde_json::to_vec(&event.content)?)))
+        .map(|message| Ok(hash(&serde_json::to_vec(message)?)))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Agent, Event, Role, SCHEMA_VERSION, SessionRef};
+    use crate::model::{Agent, Content, Event, Role, SCHEMA_VERSION, SessionRef};
 
     fn fixture(text: &[&str]) -> Session {
         Session {
@@ -231,6 +238,37 @@ mod tests {
             sync.get("test", Some(&main.checkpoint))?,
             fixture(&["a", "b"])
         );
+        Ok(())
+    }
+    #[test]
+    fn sync_serializes_concurrent_divergence_without_losing_branches() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path().join("bridge");
+        let mut first = Sync::open(&data)?;
+        first.capture("concurrent", fixture(&["base"]))?;
+        let replies = std::thread::scope(|threads| {
+            let a =
+                threads.spawn(|| Sync::open(&data)?.capture("concurrent", fixture(&["base", "a"])));
+            let b =
+                threads.spawn(|| Sync::open(&data)?.capture("concurrent", fixture(&["base", "b"])));
+            Ok::<_, anyhow::Error>([
+                a.join()
+                    .map_err(|_| anyhow::anyhow!("first test capture panicked"))??,
+                b.join()
+                    .map_err(|_| anyhow::anyhow!("second test capture panicked"))??,
+            ])
+        })?;
+        assert_eq!(replies.iter().filter(|reply| reply.conflict).count(), 1);
+        assert_eq!(first.status("concurrent")?.len(), 3);
+        for reply in replies {
+            assert_eq!(
+                first
+                    .get("concurrent", Some(&reply.checkpoint))?
+                    .events
+                    .len(),
+                2
+            );
+        }
         Ok(())
     }
 }
