@@ -1,22 +1,33 @@
-# @zomeru/session-bridge
+# Session Bridge
 
-Session Bridge is a local Rust CLI for finding Claude Code, Codex, and OpenCode conversations, exporting portable archives, and moving selected history to another coding agent. The Cargo package is `zomeru-session-bridge`, the library is `zomeru_session_bridge`, and the executable is `session-bridge`.
+Use `session-bridge` when you need to pick up a coding conversation in another tool. It reads local Claude Code, Codex, and OpenCode sessions. You can search them, save an archive, or move the conversation to another client.
+
+## Install from the checkout
+
+Run this in the repo with Rust and a C compiler installed. Use the [release binaries](docs/releasing.md) if you want to install without a build toolchain.
 
 ```sh
 cargo install --path . --locked
 session-bridge doctor
-session-bridge list
-session-bridge search "project name"
-session-bridge inspect claude:SESSION_ID
-session-bridge convert claude:SESSION_ID --to codex --dry-run
-session-bridge handoff codex:SESSION_ID --to claude
+session-bridge list --agent claude
 ```
 
-`convert` can create a fresh CLI session through Codex App Server or the OpenCode CLI after adapter checks. `handoff` saves private history for you to review and supply to the destination client. Claude native history import and desktop resumption have separate compatibility limits. See the [compatibility guide](docs/compatibility.md).
+## Move a session
 
-Install from a native artifact with the [shell or PowerShell installer](docs/releasing.md). Apple Silicon is the supported macOS architecture. A native release executable runs without Rust, Python, or Node.js.
+Copy a Claude ID from `list` and replace `your_session_id` below. The dry run shows what fits in the import and what gets skipped.
 
-- [CLI and workflows](docs/usage.md)
-- [Windows and WSL2, plus Apple Silicon verification](docs/compatibility.md)
-- [Architecture, session format, and development](docs/architecture.md)
-- [Release process](docs/releasing.md)
+```sh
+session-bridge convert claude:your_session_id --to codex --dry-run
+```
+
+If the preview works for you, remove `--dry-run`. For a history that starts with an assistant message, `--add-opening-marker` lets Codex keep that first message by adding a labeled opening turn. Copy the `target_id` from the receipt and use it with `session-bridge resume codex:your_target_id`.
+
+For Codex to Claude, use `session-bridge handoff codex:your_session_id --to claude`. Review the file at the `handoff` path, then open a new Claude session in your project and ask it to read the file as context.
+
+Codex and OpenCode have native import paths for supported versions. Claude uses handoff. Check the [compatibility guide](docs/compatibility.md) if you use either Desktop app or keep your projects in WSL.
+
+## More commands
+
+- [Search, export, restore, and manage checkpoints](docs/usage.md)
+- [Run the tests and work on the Rust code](docs/architecture.md)
+- [Install a binary or package a release](docs/releasing.md)

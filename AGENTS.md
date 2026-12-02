@@ -1,6 +1,8 @@
 # Session Bridge development
 
-When local implementation plans are available, read `implementation_plans/rust-rewrite/progress.md` and the relevant phase before changing the Rust implementation. Keep new code at the root. Leave `session-bridge-py/` and `implementation_plans/` untracked. Use synthetic or disposable native homes for tests. Check formatting, Clippy and the test suite with the pinned toolchain.
+If you have the local plans, check `implementation_plans/rust-rewrite/progress.md` and the phase for your change. Put source changes in this repo and keep `session-bridge-py/` and `implementation_plans/` untracked.
+
+Use a temporary home for test sessions. Before committing, run `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace --all-targets` with the pinned toolchain.
 
 <!-- CODEGRAPH_START -->
 ## CodeGraph
