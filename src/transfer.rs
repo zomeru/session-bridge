@@ -1,5 +1,5 @@
 use crate::{
-    model::{Agent, Context as History, ProjectedMessage, Session},
+    model::{Agent, Context as History, ProjectedMessage, Role, Session},
     storage::{atomic, hash, lock_private, private_directory},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +26,7 @@ pub struct Preview {
     redacted: usize,
     warnings: Vec<String>,
     native_available: bool,
+    codex_opening_marker: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,6 +48,8 @@ pub struct Receipt {
     pub handoff: Option<PathBuf>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub codex_opening_marker: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -97,8 +100,9 @@ pub fn plan(
             before_summary: projected.pre_summary,
             historical_observations: projected.observations,
             redacted: projected.redacted,
+            native_available: target != Agent::Claude && warnings.is_empty(),
             warnings,
-            native_available: target != Agent::Claude,
+            codex_opening_marker: false,
         },
         messages,
     })
@@ -116,6 +120,31 @@ struct Handoff<'a> {
 }
 
 impl Plan {
+    pub fn add_codex_opening_marker(&mut self) -> Result<()> {
+        ensure!(
+            self.preview.mode == Mode::Native && self.preview.target == Agent::Codex,
+            "--add-opening-marker requires a native Codex target"
+        );
+        if self
+            .messages
+            .first()
+            .is_some_and(|message| message.role == Role::Assistant)
+        {
+            let marker = crate::codex_import::OPENING_MARKER;
+            self.messages.insert(
+                0,
+                ProjectedMessage {
+                    role: Role::User,
+                    text: marker.into(),
+                },
+            );
+            self.preview.codex_opening_marker = true;
+            self.preview.messages += 1;
+            self.preview.text_bytes += marker.len();
+        }
+        Ok(())
+    }
+
     pub fn execute(
         &self,
         data: &Path,
@@ -127,19 +156,13 @@ impl Plan {
             !self.messages.is_empty(),
             "there are no transferable messages"
         );
-        if self.preview.mode == Mode::Native {
-            if !self.preview.native_available {
-                let reason = self
-                    .preview
-                    .warnings
-                    .last()
-                    .map_or("native import capability unavailable", String::as_str);
-                bail!("{reason}");
-            }
-            ensure!(
-                self.preview.warnings.is_empty(),
-                "source history has unresolved fidelity warnings; inspect it or use --mode handoff"
-            );
+        if self.preview.mode == Mode::Native && !self.preview.native_available {
+            let reason = self
+                .preview
+                .warnings
+                .last()
+                .map_or("native import capability unavailable", String::as_str);
+            bail!("{reason}");
         }
         let cwd = if self.preview.mode == Mode::Native {
             let path =
@@ -190,6 +213,7 @@ impl Plan {
                 target_id: None,
                 handoff: None,
                 warnings: self.preview.warnings.clone(),
+                codex_opening_marker: self.preview.codex_opening_marker,
             };
             write_receipt(&path, &receipt, false)?;
             receipt

@@ -17,7 +17,7 @@ Run `session-bridge --help` or `session-bridge <command> --help` for arguments a
 
 An agent prefix disambiguates IDs. You can supply an unambiguous ID prefix. The same agent and ID in several rollout files requires narrower selection or a supported native export. `list` filters top-level sessions by default and accepts `--include-children`.
 
-The current policy starts at the last recognized active compaction. `--context all` includes the retained branch's older events. Preview reports the number of projected messages, bytes, omissions, inactive events, historical observations, redactions, and warnings. Native imports use a new session ID. Current-version acceptance runs inside the adapter. Preview can identify known blocking projection or configuration issues without touching the client.
+The current policy starts at the last recognized active compaction. `--context all` includes the retained branch's older events. Preview reports the number of projected messages, bytes, omissions, inactive events, historical observations, redactions, and warnings. Native imports use a new session ID. Codex requires a leading user turn. If a projection starts with an assistant message or compaction summary, pass `--add-opening-marker` to opt into a labeled marker from Session Bridge. The original messages retain their order and roles. The preview and transfer receipt show `codex_opening_marker: true` when a marker is included. Current-version acceptance runs inside the adapter. Preview can identify known blocking projection or configuration issues without touching the client.
 
 A generated handoff is a private JSON file. Review it locally and point your new conversation to the file or paste the portions you intend to share. Verify the workspace separately, especially between operating systems. The file contains historical data and may contain sensitive free text. Attachments, historical approvals, system and developer instructions, and private reasoning are excluded from the projected conversation.
 
@@ -38,6 +38,6 @@ Generate a script with `session-bridge completion bash`, `zsh`, `fish`, or `powe
 ## Troubleshooting
 
 - If the CLI skips sources, confirm the agent root in `doctor` and close or finish the current turn before reading a transcript that is still changing.
-- If a native adapter refuses the version or projection, use an explicit handoff or inspect a smaller context. Some compacted histories begin with an assistant observation and cannot be represented by Codex's importer without loss.
+- If a native adapter refuses the version or projection, use an explicit handoff or inspect a smaller context. Use `--add-opening-marker` for an assistant-first Codex projection when you want to keep the opening message in the new native session.
 - If the bridge metadata index is damaged, move the bridge's `index.sqlite3` aside while the bridge is idle, then rerun `index`. Archives, sync checkpoints, transfer records, and original agent stores are separate.
 - If WSL cannot map a foreign workspace, use an existing workspace in the destination environment and provide it with `--cwd` when importing.

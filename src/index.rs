@@ -10,6 +10,8 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+const METADATA_VERSION: u32 = 2;
+
 pub struct Index(Connection);
 
 impl Index {
@@ -50,7 +52,8 @@ impl Index {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let stamp = format!("{SCHEMA_VERSION}:{updated}:{stamp:?}:{archived}");
+            let stamp =
+                format!("{SCHEMA_VERSION}:{METADATA_VERSION}:{updated}:{stamp:?}:{archived}");
             let cached: Option<String> = match tx
                 .query_row(
                     "SELECT reference FROM files WHERE path=?1 AND stamp=?2 AND scope=?3",

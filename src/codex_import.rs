@@ -25,15 +25,18 @@ const MAX_MESSAGES: usize = 8192;
 const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const OPENING_MARKER: &str =
+    "[Session Bridge import marker. The source history starts with an assistant message.]";
 const IMPORT_MARKER: &str = "<EXTERNAL SESSION IMPORTED>";
 const IMPORT_COMPLETED: &str = "externalAgentConfig/import/completed";
 
 pub fn validate(messages: &[ProjectedMessage]) -> Result<()> {
+    let first = messages
+        .first()
+        .context("there are no transferable messages")?;
     ensure!(
-        messages
-            .first()
-            .is_some_and(|message| message.role == Role::User),
-        "Codex native import requires a user message before any assistant context. Use handoff for this projection."
+        first.role == Role::User,
+        "Codex native import requires a user message before any assistant context. Use --add-opening-marker or --mode handoff."
     );
     ensure!(
         messages.len() <= MAX_MESSAGES

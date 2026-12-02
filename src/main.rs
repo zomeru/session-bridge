@@ -98,6 +98,9 @@ enum Action {
         cwd: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
+        /// Allow a labeled import marker before assistant-first Codex history.
+        #[arg(long, requires = "to")]
+        add_opening_marker: bool,
     },
     /// List transfer receipts.
     Transfers,
@@ -145,6 +148,9 @@ struct ConvertOptions {
     dry_run: bool,
     #[arg(long)]
     new_copy: bool,
+    /// Allow a labeled import marker before assistant-first Codex history.
+    #[arg(long)]
+    add_opening_marker: bool,
     #[arg(long, conflicts_with_all = ["dry_run"])]
     resume: bool,
 }
@@ -331,6 +337,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 cwd: cwd.clone(),
                 dry_run: false,
                 new_copy: false,
+                add_opening_marker: false,
                 resume: false,
             },
             cli.json,
@@ -353,6 +360,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             context,
             cwd,
             dry_run,
+            add_opening_marker,
         }) => {
             let session = storage::import(archive)?;
             if let Some(to) = to {
@@ -366,6 +374,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                         cwd: cwd.clone(),
                         dry_run: *dry_run,
                         new_copy: false,
+                        add_opening_marker: *add_opening_marker,
                         resume: false,
                     },
                     cli.json,
@@ -551,6 +560,9 @@ fn execute(
         options.context,
         options.cwd.as_deref(),
     )?;
+    if options.add_opening_marker {
+        plan.add_codex_opening_marker()?;
+    }
     let binary = if mode == Mode::Native && options.to != Agent::Claude {
         let ready = match options.to {
             Agent::Codex => {

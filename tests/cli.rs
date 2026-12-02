@@ -166,3 +166,67 @@ fn codex_compressed_session_is_read_and_claude_native_is_explicitly_unavailable(
     fixture.call(&["handoff", "codex:fixture", "--to", "claude"])?;
     Ok(())
 }
+
+#[test]
+fn claude_assistant_first_codex_import_preview_requires_opt_in() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let workspace = fixture.cwd();
+    let source = fixture.claude_fixture(&[
+        json!({"type":"custom-title","sessionId":"fixture","customTitle":"Saved fixture title"}),
+        json!({"type":"assistant","sessionId":"fixture","cwd": workspace,"uuid":"1","parentUuid":null,
+            "message":{"content":[{"type":"text","text":"Opening reply"}]}}),
+        json!({"type":"user","sessionId":"fixture","cwd": workspace,"uuid":"2","parentUuid":"1",
+            "message":{"content":"Hello"}}),
+    ])?;
+    let original = fs::read(&source)?;
+    let listed = fixture.call(&["list", "--agent", "claude"])?;
+    assert_eq!(listed["sessions"][0]["title"], "Saved fixture title");
+
+    let mut args = vec!["convert", "claude:fixture", "--to", "codex", "--dry-run"];
+    let original_preview = fixture.call(&args)?;
+    assert_eq!(original_preview["messages"], 2);
+    assert_eq!(original_preview["native_available"], false);
+    assert_eq!(original_preview["codex_opening_marker"], false);
+
+    args.push("--add-opening-marker");
+    let preview = decode(
+        fixture
+            .command(&args)
+            .env("SESSION_BRIDGE_CODEX_EXE", std::env::current_exe()?)
+            .output()?,
+    )?;
+    assert_eq!(preview["messages"], 3);
+    assert_eq!(preview["native_available"], true);
+    assert_eq!(preview["codex_opening_marker"], true);
+    assert!(!fixture.dir.path().join("data").exists());
+    assert_eq!(fs::read(source)?, original);
+    assert_eq!(fs::read_dir(fixture.codex.join("sessions"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn claude_list_and_history_ignore_local_command_and_reminder_blocks() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let workspace = fixture.cwd();
+    fixture.claude_fixture(&[
+        json!({"type":"user","sessionId":"fixture","cwd": workspace,"uuid":"1","parentUuid":null,
+        "message":{"content":[
+            {"type":"text","text":"<local-command-caveat>Private notice</local-command-caveat>"},
+            {"type":"text","text":"<local-command-stdout>Private output</local-command-stdout>"},
+            {"type":"text","text":"\n   Actual request"},
+            {"type":"text","text":"<system-reminder>Private reminder</system-reminder>"}
+        ]}}),
+        json!({"type":"assistant","sessionId":"fixture","cwd":workspace,"uuid":"2","parentUuid":"1",
+            "message":{"content":"Answer"}}),
+    ])?;
+    let listed = fixture.call(&["list", "--agent", "claude"])?;
+    assert_eq!(listed["sessions"][0]["title"], "Actual request");
+    let session = fixture.call(&["inspect", "claude:fixture"])?;
+    assert_eq!(session["events"][2]["content"]["role"], "user");
+    assert_eq!(
+        session["events"][2]["content"]["text"],
+        "\n   Actual request"
+    );
+    assert!(!session.to_string().contains("Private"));
+    Ok(())
+}

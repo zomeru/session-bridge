@@ -169,42 +169,75 @@ fn is_transcript(path: &Path, agent: Agent) -> bool {
 
 pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<SessionRef> {
     let mut reference: Option<SessionRef> = None;
+    let mut claude_title = None;
     jsonl(path, |reader| {
         let mut buffer = Vec::new();
         let mut total = 0;
         for _ in 0..64 {
-            let Some(row) = next_record(reader, &mut buffer, &mut total)? else {
-                break;
+            let row = match next_record(reader, &mut buffer, &mut total) {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                // An in-progress tail does not invalidate metadata already found.
+                Err(_) if agent == Agent::Claude && reference.is_some() => break,
+                Err(error) => return Err(error),
             };
             match agent {
                 Agent::Claude => {
                     let Some(id) = string(&row, "sessionId") else {
                         continue;
                     };
-                    let Some(cwd) = string(&row, "cwd") else {
+                    if row["isSidechain"] == true {
                         continue;
-                    };
-                    let role = row.get("type").and_then(Value::as_str);
-                    if !matches!(role, Some("user" | "assistant")) || row["isSidechain"] == true {
+                    }
+                    let kind = string(&row, "type");
+                    if !matches!(kind, Some("user" | "assistant" | "custom-title")) {
                         continue;
                     }
                     ensure!(
                         path.file_stem().and_then(|stem| stem.to_str()) == Some(id),
                         "Claude transcript ID does not match file name"
                     );
-                    let text = (role == Some("user"))
-                        .then(|| first_text(&row["message"]["content"]))
-                        .flatten();
-                    reference = Some(SessionRef {
+                    if kind == Some("custom-title") {
+                        if let Some(title) =
+                            string(&row, "customTitle").filter(|t| !t.trim().is_empty())
+                        {
+                            claude_title = Some(title_from(title));
+                            if let Some(existing) = &mut reference {
+                                existing.title = claude_title.take();
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    let Some(cwd) = string(&row, "cwd") else {
+                        continue;
+                    };
+                    let existing = reference.get_or_insert_with(|| SessionRef {
                         agent,
                         id: id.into(),
                         cwd: cwd.into(),
-                        title: text.map(title_from),
+                        title: claude_title.take(),
                         version: string(&row, "version").map(str::to_owned),
                         parent_id: string(&row, "parentSessionId").map(str::to_owned),
                         archived,
                     });
-                    break;
+                    if existing.title.is_none()
+                        && kind == Some("user")
+                        && row["isMeta"] != true
+                        && row["isCompactSummary"] != true
+                        && string(&row["message"], "role").is_none_or(|role| role == "user")
+                    {
+                        existing.title = text_parts(&row["message"]["content"])
+                            .find(|text| {
+                                !text.trim().is_empty()
+                                    && !claude_internal_text(text)
+                                    && !claude_summary_text(text)
+                            })
+                            .map(title_from);
+                    }
+                    if existing.title.is_some() || total >= 512 * 1024 {
+                        break;
+                    }
                 }
                 Agent::Codex => {
                     if let Some(ref mut existing) = reference {
@@ -400,6 +433,13 @@ fn claude(row: &Value, session: &mut Session) {
                         text: text.into(),
                     });
                 }
+            } else if role == Role::User {
+                blocks_with_context(
+                    &row["message"]["content"],
+                    role,
+                    claude_user_context,
+                    &mut add,
+                );
             } else {
                 blocks(&row["message"]["content"], role, &mut add);
             }
@@ -416,7 +456,7 @@ fn claude(row: &Value, session: &mut Session) {
             source: "claude_attachment".into(),
         }),
         "custom-title" => {
-            if let Some(title) = string(row, "customTitle") {
+            if let Some(title) = string(row, "customTitle").filter(|t| !t.trim().is_empty()) {
                 session.source.title = Some(title_from(title));
             }
         }
@@ -499,7 +539,8 @@ fn codex(row: &Value, session: &mut Session) {
 
 fn codex_injected_context(text: &str) -> bool {
     let start = text.trim_start();
-    start.starts_with("# AGENTS.md instructions for ")
+    start == crate::codex_import::OPENING_MARKER
+        || start.starts_with("# AGENTS.md instructions for ")
         || [
             "environment_context",
             "user_instructions",
@@ -515,19 +556,78 @@ fn codex_injected_context(text: &str) -> bool {
         })
 }
 
+fn claude_internal_text(text: &str) -> bool {
+    let text = text.trim();
+    [
+        "<local-command-caveat>",
+        "<local-command-stdout>",
+        "<local-command-stderr>",
+        "<command-name>",
+        "<command-message>",
+        "<command-args>",
+        "<system-reminder>",
+    ]
+    .iter()
+    .any(|tag| text.starts_with(tag))
+        || matches!(
+            text,
+            "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+        )
+}
+
+fn claude_summary_text(text: &str) -> bool {
+    text.trim_start().starts_with(
+        "This session is being continued from a previous conversation that ran out of context.",
+    )
+}
+
+fn claude_user_context(text: &str) -> Option<Content> {
+    if claude_internal_text(text) {
+        Some(Content::Omission {
+            source: "claude_internal_notice".into(),
+        })
+    } else if claude_summary_text(text) {
+        Some(Content::Summary {
+            source: "claude_continuation_summary".into(),
+            text: text.into(),
+        })
+    } else {
+        None
+    }
+}
+
 pub(crate) fn blocks(value: &Value, role: Role, add: &mut impl FnMut(Content)) {
+    blocks_with_context(value, role, |_| None, add);
+}
+
+fn blocks_with_context(
+    value: &Value,
+    role: Role,
+    classify: impl Fn(&str) -> Option<Content>,
+    add: &mut impl FnMut(Content),
+) {
     if let Some(text) = value.as_str() {
-        add(Content::Message {
+        add(classify(text).unwrap_or_else(|| Content::Message {
             role,
             text: text.into(),
-        });
+        }));
     } else if let Some(blocks) = value.as_array() {
         let mut text = String::new();
         for block in blocks {
             let kind = string(block, "type").unwrap_or("unknown");
             if matches!(kind, "text" | "input_text" | "output_text") {
                 if let Some(piece) = string(block, "text") {
-                    text.push_str(piece);
+                    if let Some(context) = classify(piece) {
+                        if !text.is_empty() {
+                            add(Content::Message {
+                                role,
+                                text: std::mem::take(&mut text),
+                            });
+                        }
+                        add(context);
+                    } else {
+                        text.push_str(piece);
+                    }
                 }
                 continue;
             }
@@ -587,16 +687,21 @@ pub(crate) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn first_text(value: &Value) -> Option<&str> {
-    value.as_str().or_else(|| {
-        value.as_array()?.iter().find_map(|part| {
+    text_parts(value).next()
+}
+
+fn text_parts(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_str()
+        .into_iter()
+        .chain(value.as_array().into_iter().flatten().filter_map(|part| {
             matches!(
                 string(part, "type"),
                 Some("text" | "input_text" | "output_text")
             )
             .then(|| string(part, "text"))
             .flatten()
-        })
-    })
+        }))
 }
 
 fn observed_text(value: &Value) -> String {
@@ -621,7 +726,8 @@ fn observed_text(value: &Value) -> String {
 
 fn title_from(text: &str) -> String {
     text.lines()
-        .next()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
         .unwrap_or_default()
         .chars()
         .take(160)
