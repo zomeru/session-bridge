@@ -3,13 +3,14 @@ use crate::model::{
     SessionRef,
 };
 use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use walkdir::WalkDir;
 
@@ -112,6 +113,55 @@ pub fn discover(agent: Agent, home: &Path) -> Scan {
     discover_with(agent, home, metadata)
 }
 
+pub fn apply_codex_titles(sessions: &mut [Located], home: &Path, sqlite_home: &Path, redact: bool) {
+    if sessions.is_empty() {
+        return;
+    }
+    let mut titles = HashMap::new();
+    let _ = jsonl(&home.join("session_index.jsonl"), |reader| {
+        let mut buffer = Vec::new();
+        let mut total = 0;
+        while let Some(row) = next_record(reader, &mut buffer, &mut total)? {
+            if let (Some(id), Some(title)) = (string(&row, "id"), string(&row, "thread_name")) {
+                titles.insert(id.to_owned(), title.to_owned());
+            }
+        }
+        Ok(())
+    });
+
+    // Current Codex imports persist their title in the state database.
+    let db_path = sqlite_home.join("state_5.sqlite");
+    let db = (|| -> Result<Connection> {
+        stamp(&db_path)?;
+        let db = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(Duration::ZERO)?;
+        db.pragma_update(None, "trusted_schema", "OFF")?;
+        Ok(db)
+    })()
+    .ok();
+    let mut query = db
+        .as_ref()
+        .and_then(|db| db.prepare("SELECT title FROM threads WHERE id = ?1").ok());
+    for session in sessions {
+        let id = &session.reference.id;
+        let title = query
+            .as_mut()
+            .and_then(|query| query.query_row([id], |row| row.get::<_, String>(0)).ok())
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| titles.remove(id).filter(|title| !title.trim().is_empty()));
+        if let Some(title) = title {
+            session.reference.title = Some(if redact {
+                crate::model::scrub(&title, &mut 0)
+            } else {
+                title
+            });
+        }
+    }
+}
+
 pub(crate) fn discover_with(
     agent: Agent,
     home: &Path,
@@ -202,7 +252,7 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
                         if let Some(title) =
                             string(&row, "customTitle").filter(|t| !t.trim().is_empty())
                         {
-                            claude_title = Some(title_from(title));
+                            claude_title = Some(title.to_owned());
                             if let Some(existing) = &mut reference {
                                 existing.title = claude_title.take();
                                 break;
@@ -273,7 +323,9 @@ pub(crate) fn metadata(agent: Agent, path: &Path, archived: bool) -> Result<Sess
                         agent,
                         id: id.into(),
                         cwd: cwd.into(),
-                        title: string(meta, "title").map(title_from),
+                        title: string(meta, "title")
+                            .filter(|title| !title.trim().is_empty())
+                            .map(str::to_owned),
                         version: string(meta, "cli_version").map(str::to_owned),
                         parent_id: string(meta, "forked_from_id").map(str::to_owned),
                         archived,
@@ -312,6 +364,8 @@ pub fn read(located: &Located) -> Result<Session> {
         let mut total = 0;
         let mut nodes = HashMap::new();
         let mut leaf = None;
+        let mut custom_title = None;
+        let mut generated_title = None;
         let mut codex_rollback = false;
         let mut first = true;
         while let Some(row) = next_record(reader, &mut buffer, &mut total)? {
@@ -338,7 +392,18 @@ pub fn read(located: &Located) -> Result<Session> {
                             leaf = Some(id.to_owned());
                         }
                     }
-                    claude(&row, &mut session);
+                    let title_field = match string(&row, "type") {
+                        Some("custom-title") => Some((&mut custom_title, "customTitle")),
+                        Some("ai-title") => Some((&mut generated_title, "aiTitle")),
+                        _ => None,
+                    };
+                    if let Some((saved, field)) = title_field {
+                        if let Some(title) = string(&row, field).filter(|t| !t.trim().is_empty()) {
+                            *saved = Some(title.to_owned());
+                        }
+                    } else {
+                        claude(&row, &mut session);
+                    }
                 }
                 Agent::Codex => {
                     if first {
@@ -394,6 +459,9 @@ pub fn read(located: &Located) -> Result<Session> {
             session
                 .warnings
                 .push("Codex rollback detected. Retained history cannot be inferred safely".into());
+        }
+        if let Some(title) = custom_title.or(generated_title) {
+            session.source.title = Some(title);
         }
         Ok(())
     })?;
@@ -473,11 +541,6 @@ fn claude(row: &Value, session: &mut Session) {
         "attachment" => add(Content::Omission {
             source: "claude_attachment".into(),
         }),
-        "custom-title" => {
-            if let Some(title) = string(row, "customTitle").filter(|t| !t.trim().is_empty()) {
-                session.source.title = Some(title_from(title));
-            }
-        }
         _ => {}
     }
 }

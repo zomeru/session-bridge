@@ -26,7 +26,7 @@ session-bridge resume codex:your_target_id --print-command
 
 The default context starts at the last recognized compaction summary. Use `--context all` to include earlier events on the retained branch. If Codex needs a leading user turn, add `--add-opening-marker`. This adds a labeled bridge message and keeps the original messages in order. Look for `codex_opening_marker: true` in the preview and receipt.
 
-Remove `--dry-run` to write a fresh native session. Use its `target_id` with `resume` and drop `--print-command` when you want to launch the agent. The import checks the installed client version when it runs.
+Remove `--dry-run` to write a fresh native session. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume` and drop `--print-command` when you want to launch the agent. The import checks the installed client version when it runs.
 
 ## Hand off or archive a session
 
@@ -38,7 +38,7 @@ session-bridge export claude:your_session_id conversation.sbridge
 session-bridge import conversation.sbridge
 ```
 
-Use the `handoff` path from the receipt. The file carries the projected conversation. The projection excludes attachment bodies, old approvals, private reasoning, and system or developer instructions. To transfer from an archive, pass `--to` to `import`. Add `--dry-run` to preview or `--cwd` to pick a workspace in the target environment.
+Use the `handoff` path from the receipt. The file carries the projected conversation and its source title under `projection.title`. The projection excludes attachment bodies, old approvals, private reasoning, and system or developer instructions. To transfer from an archive, pass `--to` to `import`. Add `--dry-run` to preview or `--cwd` to pick a workspace in the target environment.
 
 ## Keep checkpoints and recover transfers
 

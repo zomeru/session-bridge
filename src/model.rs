@@ -236,7 +236,7 @@ fn credential(token: &str) -> bool {
     .any(|prefix| token.starts_with(prefix) && token.len() >= 20)
 }
 
-fn scrub(text: &str, count: &mut usize) -> String {
+pub(crate) fn scrub(text: &str, count: &mut usize) -> String {
     let mut output = String::with_capacity(text.len());
     let mut private_key = false;
     for sentence in text.split_inclusive('\n') {

@@ -69,6 +69,7 @@ pub fn import(
     home: &Path,
     cwd: &Path,
     messages: &[ProjectedMessage],
+    title: Option<&str>,
     operation: Uuid,
 ) -> Result<String> {
     validate(messages)?;
@@ -93,10 +94,11 @@ pub fn import(
     let source_text = source
         .to_str()
         .context("Codex App Server requires a UTF-8 staging path")?;
-    write_stage(&source, cwd_text, messages, operation)?;
+    write_stage(&source, cwd_text, messages, title)?;
 
     let mut server = AppServer::start(&exe, &home, &stage)?;
     let previous = find_completed(&mut server, &filename)?;
+    let create = previous.is_none();
     let id = if let Some(id) = previous {
         id
     } else {
@@ -117,6 +119,7 @@ pub fn import(
             .context(
                 "Codex did not detect the staged transcript with the requested working directory",
             )?;
+        let migration_title = title.map_or_else(|| entry["title"].clone(), Value::from);
         let request = json!({
             "migrationSource": "claude-code",
             "source": "session-bridge",
@@ -124,7 +127,9 @@ pub fn import(
                 "itemType": "SESSIONS",
                 "description": "Import one Session Bridge transcript",
                 "cwd": null,
-                "details": {"sessions": [{ "path": source_text, "cwd": cwd_text, "title": entry["title"] }]}
+                "details": {"sessions": [{
+                    "path": source_text, "cwd": cwd_text, "title": migration_title
+                }]}
             }]
         });
         server.submit_import(request, &source).with_context(|| {
@@ -134,9 +139,15 @@ pub fn import(
     drop(server);
 
     let mut cold = AppServer::start(&exe, &home, &stage)?;
-    verify_target(&mut cold, &home, &id, &cwd, messages).with_context(|| {
+    let actual_title = verify_target(&mut cold, &home, &id, &cwd, messages).with_context(|| {
         format!("Codex returned target {id}, but cold native history verification failed")
     })?;
+    if create && let Some(title) = title {
+        ensure!(
+            actual_title.as_deref() == Some(title),
+            "Codex did not preserve the imported title for thread {id}"
+        );
+    }
     Ok(id)
 }
 
@@ -194,7 +205,7 @@ fn verify_target(
     id: &str,
     cwd: &Path,
     messages: &[ProjectedMessage],
-) -> Result<()> {
+) -> Result<Option<String>> {
     let result = server.call("thread/read", json!({"threadId": id, "includeTurns": true}))?;
     verify_readback(&result, id, cwd, messages)?;
     let thread_path = result["thread"]["path"]
@@ -210,7 +221,7 @@ fn verify_target(
             && thread_path.is_file(),
         "Codex returned a transcript outside the selected Codex sessions directory"
     );
-    Ok(())
+    Ok(result["thread"]["name"].as_str().map(str::to_owned))
 }
 
 fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf> {
@@ -225,7 +236,7 @@ fn write_stage(
     path: &Path,
     cwd: &str,
     messages: &[ProjectedMessage],
-    operation: Uuid,
+    title: Option<&str>,
 ) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -249,14 +260,13 @@ fn write_stage(
         )?;
         writeln!(out)?;
     }
-    serde_json::to_writer(
-        &mut out,
-        &json!({
-            "type": "custom-title",
-            "customTitle": format!("Session Bridge import {operation}")
-        }),
-    )?;
-    writeln!(out)?;
+    if let Some(title) = title {
+        serde_json::to_writer(
+            &mut out,
+            &json!({"type": "custom-title", "customTitle": title}),
+        )?;
+        writeln!(out)?;
+    }
     out.flush()?;
     Ok(())
 }
@@ -722,14 +732,26 @@ mod tests {
             message(Role::User, "continued"),
         ];
         let operation = Uuid::new_v4();
-        let created = import(Path::new(&exe), &home, &cwd, &source, operation).unwrap();
-        let recovered = recover(Path::new(&exe), &home, &cwd, &source, operation).unwrap();
+        let exe = Path::new(&exe);
+        let title = Some("Original conversation title 甲");
+        let created = import(exe, &home, &cwd, &source, title, operation).unwrap();
+        let recovered = recover(exe, &home, &cwd, &source, operation).unwrap();
         assert_eq!(Some(created.clone()), recovered);
-        let absent = recover(Path::new(&exe), &home, &cwd, &source, Uuid::new_v4()).unwrap();
+        let absent = recover(exe, &home, &cwd, &source, Uuid::new_v4()).unwrap();
         assert_eq!(None, absent);
-        let reconciled = import(Path::new(&exe), &home, &cwd, &source, operation).unwrap();
+        let reconciled = import(exe, &home, &cwd, &source, title, operation).unwrap();
         assert_eq!(created, reconciled);
-        assert!(import(Path::new(&exe), &home, &cwd, &source[..2], operation).is_err());
+        assert!(import(exe, &home, &cwd, &source[..2], title, operation).is_err());
+        let stage = private_stage().unwrap();
+        let mut server = AppServer::start(exe, &home.canonicalize().unwrap(), &stage).unwrap();
+        let listing = server.call("thread/list", json!({"limit": 10})).unwrap();
+        assert!(
+            listing["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|thread| { thread["id"] == created && thread["name"].as_str() == title })
+        );
         assert_eq!(cwd.read_dir().unwrap().count(), 0);
     }
 }

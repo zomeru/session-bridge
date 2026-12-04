@@ -44,6 +44,7 @@ pub fn import(
     home_or_database: &Path,
     cwd: &Path,
     messages: &[ProjectedMessage],
+    title: Option<&str>,
     operation: Uuid,
 ) -> Result<String> {
     validate(messages)?;
@@ -56,11 +57,16 @@ pub fn import(
     let scratch_path = scratch.path();
 
     let id = format!("ses_{}", operation.simple());
-    if !session_exists(&database, &id)? {
+    let create = !session_exists(&database, &id)?;
+    let title = title.unwrap_or("Imported conversation");
+    if create {
         let path = scratch_path.join("session.json");
         let mut output = BufWriter::new(File::create(&path)?);
-        serde_json::to_writer(&mut output, &payload(&id, cwd_text, messages, operation)?)
-            .context("Encode OpenCode transfer")?;
+        serde_json::to_writer(
+            &mut output,
+            &payload(&id, cwd_text, messages, title, operation)?,
+        )
+        .context("Encode OpenCode transfer")?;
         output.flush()?;
         drop(output);
 
@@ -78,7 +84,7 @@ pub fn import(
         })?;
     }
 
-    cold_readback(
+    let actual_title = cold_readback(
         &exe,
         scratch_path,
         &database,
@@ -87,6 +93,10 @@ pub fn import(
         messages,
         operation,
     )?;
+    ensure!(
+        !create || actual_title.as_deref() == Some(title),
+        "OpenCode did not preserve the imported title for session {id}"
+    );
     Ok(id)
 }
 
@@ -163,7 +173,7 @@ fn cold_readback(
     id: &str,
     messages: &[ProjectedMessage],
     operation: Uuid,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut command = client_command(exe, scratch, database);
     command.args(["session", "export", id, "--standalone"]);
     let output = run(
@@ -174,7 +184,8 @@ fn cold_readback(
     .with_context(|| format!("OpenCode could not verify the published session {id}"))?;
     let result: Value = serde_json::from_slice(&output)
         .map_err(|_| anyhow::anyhow!("OpenCode exported an invalid session"))?;
-    verify(&result, id, cwd, messages, operation)
+    verify(&result, id, cwd, messages, operation)?;
+    Ok(result["info"]["title"].as_str().map(str::to_owned))
 }
 
 fn has_managed_config() -> bool {
@@ -310,7 +321,13 @@ fn operation_marker(operation: Uuid) -> Value {
     json!({"session_bridge": {"operation_id": operation}})
 }
 
-fn payload(id: &str, cwd: &str, messages: &[ProjectedMessage], operation: Uuid) -> Result<Value> {
+fn payload(
+    id: &str,
+    cwd: &str,
+    messages: &[ProjectedMessage],
+    title: &str,
+    operation: Uuid,
+) -> Result<Value> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let operation_key = operation.simple();
     let messages: Vec<_> = messages
@@ -335,7 +352,7 @@ fn payload(id: &str, cwd: &str, messages: &[ProjectedMessage], operation: Uuid) 
     Ok(json!({
         "info": {
             "id": id, "projectID": "global", "location": {"directory": cwd},
-            "title": "Imported conversation", "cost": 0,
+            "title": title, "cost": 0,
             "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
             "time": {"created": timestamp, "updated": timestamp, "idle": timestamp + messages.len() as u64},
             "outcome": "succeeded", "metadata": operation_marker(operation)
@@ -414,7 +431,9 @@ mod tests {
         let operation = Uuid::new_v4();
         let id = format!("ses_{}", operation.simple());
         let expected = messages();
-        let mut encoded = payload(&id, cwd.to_str().unwrap(), &expected, operation)?;
+        let title = "OpenCode transfer title λ";
+        let mut encoded = payload(&id, cwd.to_str().unwrap(), &expected, title, operation)?;
+        assert_eq!(encoded["info"]["title"], title);
         assert_eq!(encoded["messages"][1]["content"][0]["type"], "text");
         assert!(encoded["messages"][1].get("native").is_none());
         verify(&encoded, &id, &cwd, &expected, operation)?;
@@ -441,12 +460,12 @@ mod tests {
         let expected = messages();
         assert_eq!(recover(&exe, &db, &cwd, &expected, operation)?, None);
         assert!(!db.parent().unwrap().exists());
-        let id = import(&exe, &db, &cwd, &expected, operation)?;
+        let id = import(&exe, &db, &cwd, &expected, None, operation)?;
         assert_eq!(
             recover(&exe, &db, &cwd, &expected, operation)?,
             Some(id.clone())
         );
-        assert_eq!(id, import(&exe, &db, &cwd, &expected, operation)?);
+        assert_eq!(id, import(&exe, &db, &cwd, &expected, None, operation)?);
         assert!(session_exists(&db, &id)?);
         let profile = tempfile::tempdir()?;
         let mut list = client_command(&exe, profile.path(), &db);
@@ -456,7 +475,7 @@ mod tests {
         let history: Vec<Value> = serde_json::from_slice(&output)?;
         assert!(history.iter().any(|session| session["id"] == id));
         assert_eq!(fs::read_dir(&cwd)?.count(), 0);
-        let second = import(&exe, &db, &cwd, &expected, Uuid::new_v4())?;
+        let second = import(&exe, &db, &cwd, &expected, None, Uuid::new_v4())?;
         assert_ne!(second, id);
         assert!(session_exists(&db, &id)?);
         Ok(())

@@ -140,6 +140,14 @@ fn claude_cli_search_preview_handoff_and_archive_are_read_only_at_source() -> Re
 fn codex_compressed_session_is_read_and_claude_native_is_explicitly_unavailable() -> Result<()> {
     let fixture = Sandbox::new()?;
     let local = fixture.codex.join("sessions/rollout-fixture.jsonl.zst");
+    let title = "Saved Codex title 甲";
+    rows(
+        &fixture.codex.join("session_index.jsonl"),
+        &[
+            json!({"id":"fixture","thread_name":"Previous name"}),
+            json!({"id":"fixture","thread_name":title}),
+        ],
+    )?;
     let records = [
         json!({"type":"session_meta","payload":{"id":"fixture","cwd":fixture.cwd(),"cli_version":"0.171.0"}}),
         json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]}}),
@@ -154,6 +162,7 @@ fn codex_compressed_session_is_read_and_claude_native_is_explicitly_unavailable(
     }
     encoder.finish()?;
     let dry = fixture.call(&["convert", "codex:fixture", "--to", "claude", "--dry-run"])?;
+    assert_eq!(dry["title"], title);
     assert_eq!(dry["native_available"], false);
     assert_eq!(dry["omitted"], 2);
     assert_eq!(dry["historical_observations"], 1);
@@ -163,7 +172,8 @@ fn codex_compressed_session_is_read_and_claude_native_is_explicitly_unavailable(
     assert!(!refused.status.success());
     assert!(!fixture.dir.path().join("data").exists());
     assert!(!String::from_utf8(refused.stdout)?.contains("private instruction"));
-    fixture.call(&["handoff", "codex:fixture", "--to", "claude"])?;
+    let receipt = fixture.call(&["handoff", "codex:fixture", "--to", "claude"])?;
+    assert_eq!(read_handoff(&receipt)?["projection"]["title"], title);
     Ok(())
 }
 
@@ -425,20 +435,48 @@ fn live_cli_round_trip_opencode_import_and_claude_handoff() -> Result<()> {
     live_cli_round_trip("opencode", "SESSION_BRIDGE_TEST_OPENCODE")
 }
 
+#[test]
+#[ignore = "set SESSION_BRIDGE_TEST_CODEX and SESSION_BRIDGE_TEST_OPENCODE to supported executables"]
+fn live_cli_imports_preserve_titles_between_codex_and_opencode() -> Result<()> {
+    let codex = test_executable("SESSION_BRIDGE_TEST_CODEX")?;
+    let opencode = test_executable("SESSION_BRIDGE_TEST_OPENCODE")?;
+    let fixture = Sandbox::new()?;
+    let title = "Cross-agent conversation 甲 λ";
+    live_claude_fixture(&fixture, &[claude_custom_title(title)])?;
+    let call = |args: &[&str]| {
+        decode(
+            fixture
+                .command(args)
+                .env("SESSION_BRIDGE_CODEX_EXE", &codex)
+                .env("SESSION_BRIDGE_OPENCODE_EXE", &opencode)
+                .env("OPENCODE_DB", fixture.dir.path().join("open.db"))
+                .output()?,
+        )
+    };
+    for (agent, other) in [("codex", "opencode"), ("opencode", "codex")] {
+        let seed = call(&["convert", "claude:fixture", "--to", agent])?;
+        let source = target_key(agent, &seed)?;
+        let transfer = call(&["convert", &source, "--to", other])?;
+        let target = target_key(other, &transfer)?;
+        assert_eq!(call(&["inspect", &target])?["source"]["title"], title);
+    }
+    Ok(())
+}
+
 fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
-    let executable = std::env::var_os(variable).with_context(|| format!("set {variable}"))?;
+    let executable = test_executable(variable)?;
     let fixture = Sandbox::new()?;
     let cwd = fixture.cwd();
-    let source = fixture.claude_fixture(&[
-        claude_message(&cwd, "user", "prompt", None, "Synthetic question λ"),
-        claude_message(
-            &cwd,
-            "assistant",
-            "reply",
-            Some("prompt"),
-            "Synthetic answer 甲",
-        ),
-    ])?;
+    let title = "Original Claude title λ 甲";
+    let title_rows = if agent == "codex" {
+        vec![
+            claude_custom_title(title),
+            json!({"type":"ai-title","sessionId":"fixture","aiTitle":"Suggested title"}),
+        ]
+    } else {
+        vec![json!({"type":"ai-title","sessionId":"fixture","aiTitle":title})]
+    };
+    let source = live_claude_fixture(&fixture, &title_rows)?;
     let before = fs::read(&source)?;
     let variable = format!("SESSION_BRIDGE_{}_EXE", agent.to_ascii_uppercase());
     let call = |args: &[&str]| {
@@ -456,7 +494,8 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
     assert_eq!(receipt["cwd"], json!(cwd.canonicalize()?));
     assert_eq!(call(&args)?, receipt);
     let target = receipt["target_id"].as_str().context("missing native ID")?;
-    let key = format!("{agent}:{target}");
+    let key = target_key(agent, &receipt)?;
+    assert_eq!(call(&["inspect", &key])?["source"]["title"], title);
     let resume = call(&["resume", &key, "--print-command"])?;
     assert_eq!(resume["args"][1], target);
     assert_eq!(
@@ -467,10 +506,8 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
 
     let receipt = call(&["handoff", &key, "--to", "claude"])?;
     assert!(receipt["target_id"].is_null());
-    let path = receipt["handoff"]
-        .as_str()
-        .context("missing handoff path")?;
-    let handoff: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let handoff = read_handoff(&receipt)?;
+    assert_eq!(handoff["projection"]["title"], title);
     assert_eq!(
         handoff["history"][0],
         json!({"role":"user","text":"Synthetic question λ"})
@@ -482,6 +519,42 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
     assert_eq!(fs::read(source)?, before);
     assert_eq!(fs::read_dir(cwd)?.count(), 0);
     Ok(())
+}
+
+fn test_executable(variable: &str) -> Result<std::ffi::OsString> {
+    std::env::var_os(variable).with_context(|| format!("set {variable}"))
+}
+
+fn target_key(agent: &str, receipt: &Value) -> Result<String> {
+    let target = receipt["target_id"].as_str().context("missing native ID")?;
+    Ok(format!("{agent}:{target}"))
+}
+
+fn read_handoff(receipt: &Value) -> Result<Value> {
+    let path = receipt["handoff"]
+        .as_str()
+        .context("missing handoff path")?;
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn live_claude_fixture(fixture: &Sandbox, title_rows: &[Value]) -> Result<PathBuf> {
+    let cwd = fixture.cwd();
+    let mut records = vec![
+        claude_message(&cwd, "user", "prompt", None, "Synthetic question λ"),
+        claude_message(
+            &cwd,
+            "assistant",
+            "reply",
+            Some("prompt"),
+            "Synthetic answer 甲",
+        ),
+    ];
+    records.extend_from_slice(title_rows);
+    fixture.claude_fixture(&records)
+}
+
+fn claude_custom_title(title: &str) -> Value {
+    json!({"type":"custom-title","sessionId":"fixture","customTitle":title})
 }
 
 fn claude_message(cwd: &Path, role: &str, id: &str, parent: Option<&str>, text: &str) -> Value {

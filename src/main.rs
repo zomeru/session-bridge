@@ -452,7 +452,10 @@ fn catalog(roots: &Roots, selected: Option<Agent>) -> Scan {
         .filter(|agent| selected.is_none_or(|only| only == *agent))
     {
         if let Some(root) = root(roots, agent) {
-            let scan = reader::discover(agent, root);
+            let mut scan = reader::discover(agent, root);
+            if agent == Agent::Codex {
+                reader::apply_codex_titles(&mut scan.sessions, root, &roots.codex_sqlite, false);
+            }
             result.sessions.extend(scan.sessions);
             result.skipped += scan.skipped;
         }
@@ -503,7 +506,10 @@ fn refresh(roots: &Roots) -> Result<(Index, Scan)> {
     let mut result = Scan::default();
     for agent in AGENTS {
         if let Some(root) = root(roots, agent) {
-            let scan = db.update(agent, root)?;
+            let mut scan = db.update(agent, root)?;
+            if agent == Agent::Codex {
+                reader::apply_codex_titles(&mut scan.sessions, root, &roots.codex_sqlite, true);
+            }
             result.sessions.extend(scan.sessions);
             result.skipped += scan.skipped;
         }
@@ -627,6 +633,7 @@ fn execute(
                     &roots.codex,
                     cwd,
                     messages,
+                    plan.title(),
                     operation,
                 )
                 .map(Some),
@@ -648,6 +655,7 @@ fn execute(
                         .context("missing OpenCode database")?,
                     cwd,
                     messages,
+                    plan.title(),
                     operation,
                 )
                 .map(Some),

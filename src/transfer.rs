@@ -14,6 +14,7 @@ use uuid::Uuid;
 #[derive(Serialize)]
 pub struct Preview {
     source: String,
+    title: Option<String>,
     target: Agent,
     mode: Mode,
     cwd: PathBuf,
@@ -71,7 +72,13 @@ pub fn plan(
     history: History,
     cwd: Option<&Path>,
 ) -> Result<Plan> {
-    let projected = session.project(history)?;
+    let mut projected = session.project(history)?;
+    let title = session
+        .source
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .map(|title| crate::model::scrub(title, &mut projected.redacted));
     let messages = projected.messages;
     let bytes = messages
         .iter()
@@ -90,6 +97,7 @@ pub fn plan(
     Ok(Plan {
         preview: Preview {
             source: session.source.key(),
+            title,
             target,
             mode,
             cwd: cwd.unwrap_or(&session.source.cwd).to_owned(),
@@ -120,6 +128,10 @@ struct Handoff<'a> {
 }
 
 impl Plan {
+    pub fn title(&self) -> Option<&str> {
+        self.preview.title.as_deref()
+    }
+
     pub fn add_codex_opening_marker(&mut self) -> Result<()> {
         ensure!(
             self.preview.mode == Mode::Native && self.preview.target == Agent::Codex,
@@ -188,6 +200,10 @@ impl Plan {
             destination,
             copy,
         ))?);
+        let key = match (self.preview.mode, self.title()) {
+            (Mode::Handoff, Some(title)) => hash(&serde_json::to_vec(&(key, title))?),
+            _ => key,
+        };
         let path = journal.join(format!("{key}.json"));
         let previous = path.exists();
         let mut receipt = if previous {
