@@ -55,7 +55,7 @@ You can also install from the checkout with `cargo install --path . --locked` an
 
 ## Prepare a release
 
-1. Update the version in `Cargo.toml` and `Cargo.lock`. Move the relevant notes from Unreleased into the new version in `CHANGELOG.md`.
+1. Update the version in `Cargo.toml` and `Cargo.lock`.
 2. Run CI, then dispatch **Release candidate** with its defaults. The workflow builds and smoke-tests five native packages, collects license notices, and generates `SHA256SUMS`.
 3. Review the `release-candidate` artifact and check the [Desktop workflows](compatibility.md) with disposable sessions. Hosted runners cover the command-line build and installers.
 4. After approval, create and push the matching version tag. Dispatch the workflow on that tag with `create_draft=true`, then review the draft and attached archives before publishing.

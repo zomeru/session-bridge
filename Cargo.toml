@@ -6,10 +6,9 @@ name = "zomeru-session-bridge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-authors = ["zomeru"]
 license = "MIT"
 description = "Local coding-session discovery, conversion, and context handoff"
-include = ["/src/**", "/tests/**", "/LICENSE", "/NOTICE", "/README.md", "/docs/**", "/CHANGELOG.md", "/Cargo.toml", "/Cargo.lock"]
+include = ["/src/**", "/tests/**", "/LICENSE", "/README.md", "/docs/**", "/Cargo.toml", "/Cargo.lock"]
 default-run = "session-bridge"
 
 [lib]
