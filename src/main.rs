@@ -747,31 +747,34 @@ fn resume(roots: &Roots, session: &SessionRef, print_only: bool) -> Result<Value
         Agent::Codex => vec!["resume", &session.id],
         Agent::Opencode => vec!["--session", &session.id],
     };
+    let environment = match session.agent {
+        Agent::Claude => vec![("CLAUDE_CONFIG_DIR", &roots.claude)],
+        Agent::Codex => vec![
+            ("CODEX_HOME", &roots.codex),
+            ("CODEX_SQLITE_HOME", &roots.codex_sqlite),
+        ],
+        Agent::Opencode => roots
+            .opencode_db
+            .iter()
+            .map(|db| ("OPENCODE_DB", db))
+            .collect(),
+    };
     if !print_only {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "native resume needs a terminal; use --print-command to inspect the launch"
         );
         let mut command = Command::new(&exe);
-        command.current_dir(&session.cwd).args(&args);
-        match session.agent {
-            Agent::Claude => {
-                command.env("CLAUDE_CONFIG_DIR", &roots.claude);
-            }
-            Agent::Codex => {
-                command
-                    .env("CODEX_HOME", &roots.codex)
-                    .env("CODEX_SQLITE_HOME", &roots.codex_sqlite);
-            }
-            Agent::Opencode => {
-                if let Some(db) = &roots.opencode_db {
-                    command.env("OPENCODE_DB", db);
-                }
-            }
-        }
+        command
+            .current_dir(&session.cwd)
+            .args(&args)
+            .envs(environment.iter().copied());
         ensure!(command.status()?.success(), "agent exited unsuccessfully");
     }
-    Ok(json!({"exe":exe, "args":args, "cwd":session.cwd, "launched":!print_only}))
+    let environment: std::collections::BTreeMap<_, _> = environment.into_iter().collect();
+    Ok(
+        json!({"exe":exe, "args":args, "cwd":session.cwd, "env":environment, "launched":!print_only}),
+    )
 }
 
 fn profiles(data: &Path) -> Result<Vec<Profile>> {

@@ -26,7 +26,7 @@ session-bridge resume codex:your_target_id --print-command
 
 The default context starts at the last recognized compaction summary. Use `--context all` to include earlier events on the retained branch. If the history starts with an assistant message, Session Bridge adds a labeled opening turn for Codex and keeps the original messages in order. The preview and receipt report this as `codex_opening_marker: true`.
 
-Remove `--dry-run` to create a session in the target client. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume`, or add `--resume` to `convert` to open the session immediately.
+Remove `--dry-run` to create a session in the target client. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume`, or add `--resume` to `convert` to open the session immediately. The printed resume command includes the workspace and store environment so you can launch it in the same profile.
 
 For Codex, both preview and conversion first test the installed client with synthetic history in a disposable profile. The test checks import and readback without writing to your Codex history.
 

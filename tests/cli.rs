@@ -517,6 +517,15 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
     assert_eq!(call(&["inspect", &key])?["source"]["title"], title);
     let resume = call(&["resume", &key, "--print-command"])?;
     assert_eq!(resume["args"][1], target);
+    if agent == "codex" {
+        assert_eq!(resume["env"]["CODEX_HOME"], json!(fixture.codex));
+        assert_eq!(resume["env"]["CODEX_SQLITE_HOME"], json!(fixture.codex));
+    } else {
+        assert_eq!(
+            resume["env"]["OPENCODE_DB"],
+            json!(fixture.dir.path().join("open.db"))
+        );
+    }
     assert_eq!(
         fs::canonicalize(resume["cwd"].as_str().context("missing resume workspace")?)?,
         cwd.canonicalize()?
