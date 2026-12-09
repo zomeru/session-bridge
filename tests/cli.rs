@@ -106,7 +106,7 @@ fn claude_cli_search_preview_handoff_and_archive_are_read_only_at_source() -> Re
         "handoff",
         "--dry-run",
     ])?;
-    assert_eq!(dry["before_summary"], 1);
+    assert_eq!(dry["before_summary"], 0);
     assert_eq!(dry["inactive"], 1);
     assert!(!fixture.dir.path().join("data").exists());
     let literal = fixture.call(&["search", "fabric detective"])?;
@@ -118,10 +118,11 @@ fn claude_cli_search_preview_handoff_and_archive_are_read_only_at_source() -> Re
     assert_eq!(fixture.call(&args)?, first);
     let output = first["handoff"].as_str().context("missing handoff path")?;
     let payload: Value = serde_json::from_slice(&fs::read(output)?)?;
-    assert_eq!(payload["history"][1]["role"], "assistant");
+    assert_eq!(payload["history"][0]["text"], "Fabric detective prompt");
+    assert_eq!(payload["history"][2]["role"], "assistant");
     assert!(!payload.to_string().contains("sk-012"));
     assert!(
-        payload["history"][1]["text"]
+        payload["history"][2]["text"]
             .as_str()
             .is_some_and(|text| text.contains("USER: run this"))
     );
@@ -218,6 +219,62 @@ fn claude_assistant_first_codex_preview_adds_a_labeled_opening_turn() -> Result<
     assert!(!fixture.dir.path().join("data").exists());
     assert_eq!(fs::read(source)?, original);
     assert_eq!(fs::read_dir(fixture.codex.join("sessions"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn claude_transfer_keeps_history_across_compaction_boundaries() -> Result<()> {
+    let fixture = Sandbox::new()?;
+    let cwd = fixture.cwd();
+    fixture.claude_fixture(&[
+        claude_message(&cwd, "user", "prompt", None, "Before the first compaction"),
+        claude_message(
+            &cwd,
+            "assistant",
+            "answer",
+            Some("prompt"),
+            "Original answer",
+        ),
+        claude_message(
+            &cwd,
+            "assistant",
+            "fork",
+            Some("prompt"),
+            "Abandoned branch",
+        ),
+        json!({"type":"system","subtype":"compact_boundary","uuid":"first","parentUuid":null,
+            "logicalParentUuid":"answer","sessionId":"fixture"}),
+        json!({"type":"user","isCompactSummary":true,"uuid":"summary1","parentUuid":"first",
+            "sessionId":"fixture","cwd":cwd,"message":{"content":"First summary"}}),
+        claude_message(
+            &cwd,
+            "assistant",
+            "middle",
+            Some("summary1"),
+            "Between compactions",
+        ),
+        json!({"type":"system","subtype":"compact_boundary","uuid":"second","parentUuid":null,
+            "logicalParentUuid":"missing","sessionId":"fixture",
+            "compactMetadata":{"preservedSegment":{"tailUuid":"middle"}}}),
+        json!({"type":"user","isCompactSummary":true,"uuid":"summary2","parentUuid":"second",
+            "sessionId":"fixture","cwd":cwd,"message":{"content":"Latest summary"}}),
+        claude_message(&cwd, "user", "last", Some("summary2"), "After compaction"),
+    ])?;
+
+    let args = ["handoff", "claude:fixture", "--to", "codex"];
+    let full = read_handoff(&fixture.call(&args)?)?;
+    let messages = full["history"].as_array().context("missing history")?;
+    assert_eq!(messages.len(), 6);
+    assert_eq!(messages[0]["text"], "Before the first compaction");
+    assert_eq!(messages[1]["text"], "Original answer");
+    assert_eq!(messages[3]["text"], "Between compactions");
+    assert_eq!(messages[5]["text"], "After compaction");
+    assert_eq!(full["projection"]["inactive"], 1);
+    assert_eq!(full["projection"]["warnings"], json!([]));
+
+    let current_args = [args.as_slice(), &["--context", "current"]].concat();
+    let current = read_handoff(&fixture.call(&current_args)?)?;
+    assert_eq!(current["history"], json!(&messages[4..]));
     Ok(())
 }
 

@@ -381,9 +381,26 @@ pub fn read(located: &Located) -> Result<Session> {
                         );
                     }
                     if let Some(id) = string(&row, "uuid") {
-                        let parent = string(&row, "parentUuid").map(str::to_owned);
+                        let mut parent = string(&row, "parentUuid");
+                        if parent.is_none()
+                            && row["type"] == "system"
+                            && row["subtype"] == "compact_boundary"
+                        {
+                            let logical = string(&row, "logicalParentUuid");
+                            let tail =
+                                string(&row["compactMetadata"]["preservedSegment"], "tailUuid");
+                            // The runtime parent resets at compaction. The preserved
+                            // tail can still link the transcript if the logical parent is absent.
+                            parent = logical
+                                .filter(|id| nodes.contains_key(*id))
+                                .or_else(|| tail.filter(|id| nodes.contains_key(*id)))
+                                .or(logical)
+                                .or(tail);
+                        }
                         ensure!(
-                            nodes.insert(id.to_owned(), parent).is_none(),
+                            nodes
+                                .insert(id.to_owned(), parent.map(str::to_owned))
+                                .is_none(),
                             "duplicate Claude message identifier"
                         );
                         if matches!(row["type"].as_str(), Some("user" | "assistant"))

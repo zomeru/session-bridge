@@ -97,8 +97,8 @@ pub struct Session {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Context {
-    #[default]
     Current,
+    #[default]
     All,
 }
 

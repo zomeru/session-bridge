@@ -72,7 +72,7 @@ enum Action {
         session: String,
         #[arg(long)]
         to: Agent,
-        #[arg(long, default_value = "current")]
+        #[arg(long, default_value = "all")]
         context: History,
         #[arg(long)]
         cwd: Option<PathBuf>,
@@ -92,7 +92,7 @@ enum Action {
         to: Option<Agent>,
         #[arg(long, value_enum, default_value_t = TransferMode::Native)]
         mode: TransferMode,
-        #[arg(long, default_value = "current")]
+        #[arg(long, default_value = "all")]
         context: History,
         #[arg(long)]
         cwd: Option<PathBuf>,
@@ -141,7 +141,7 @@ struct ConvertOptions {
     to: Agent,
     #[arg(long, value_enum, default_value_t = TransferMode::Native)]
     mode: TransferMode,
-    #[arg(long, default_value = "current")]
+    #[arg(long, default_value = "all")]
     context: History,
     #[arg(long)]
     cwd: Option<PathBuf>,

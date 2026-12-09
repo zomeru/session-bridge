@@ -20,7 +20,7 @@ Copy a Claude ID from `list` and replace `your_session_id` below. This creates a
 session-bridge convert claude:your_session_id --to codex
 ```
 
-Use the `target_id` from the receipt with `session-bridge resume codex:your_target_id`. Add `--resume` to the conversion to open the new session immediately, or `--dry-run` to preview the messages and omissions.
+Use the `target_id` from the receipt with `session-bridge resume codex:your_target_id`. The transfer includes the full retained branch. Add `--resume` to open the new session immediately, or `--dry-run` to preview the messages and omissions.
 
 For Codex to Claude, use `session-bridge handoff codex:your_session_id --to claude`. Review the file at the `handoff` path, then open a new Claude session in your project and ask it to read the file as context.
 
