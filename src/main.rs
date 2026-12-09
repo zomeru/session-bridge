@@ -98,6 +98,8 @@ enum Action {
         cwd: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
+        #[arg(long, requires = "to")]
+        new_copy: bool,
         #[arg(long, requires = "to", hide = true)]
         add_opening_marker: bool,
     },
@@ -358,6 +360,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             context,
             cwd,
             dry_run,
+            new_copy,
             add_opening_marker,
         }) => {
             let session = storage::import(archive)?;
@@ -371,7 +374,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                         context: *context,
                         cwd: cwd.clone(),
                         dry_run: *dry_run,
-                        new_copy: false,
+                        new_copy: *new_copy,
                         add_opening_marker: *add_opening_marker,
                         resume: false,
                     },
@@ -662,21 +665,29 @@ fn execute(
             }
         },
     )?;
-    if options.resume {
+    let target = if mode == Mode::Native {
         let id = receipt
             .target_id
-            .clone()
+            .as_deref()
             .context("missing target session identifier")?;
-        let reference = SessionRef {
-            agent: options.to,
-            id,
-            cwd: receipt.cwd.clone(),
-            title: None,
-            version: None,
-            parent_id: None,
-            archived: false,
-        };
-        let resumed = resume(roots, &reference, json_output)?;
+        let key = format!("{}:{id}", options.to);
+        let item = locate(roots, &key).with_context(|| {
+            format!("Transfer {} recorded {key}, but the session could not be found in the destination catalog. Check the destination before using --new-copy.", receipt.operation)
+        })?;
+        ensure!(
+            item.reference.id == id,
+            "Recorded session {key} is missing from the destination catalog"
+        );
+        Some(item.reference)
+    } else {
+        None
+    };
+    if options.resume {
+        let resumed = resume(
+            roots,
+            &target.context("missing target session")?,
+            json_output,
+        )?;
         Ok(json!({"transfer": receipt, "resume": resumed}))
     } else {
         Ok(serde_json::to_value(receipt)?)

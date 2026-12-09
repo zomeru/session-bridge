@@ -108,7 +108,9 @@ pub fn plan(
             before_summary: projected.pre_summary,
             historical_observations: projected.observations,
             redacted: projected.redacted,
-            native_available: target != Agent::Claude && warnings.is_empty(),
+            native_available: mode == Mode::Native
+                && target != Agent::Claude
+                && warnings.is_empty(),
             warnings,
             codex_opening_marker: false,
         },

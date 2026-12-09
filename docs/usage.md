@@ -58,7 +58,7 @@ session-bridge sync open restored --to claude --mode handoff
 
 Use `--checkpoint` with `sync backup` to save a specific branch. Session Bridge writes checkpoints to its own database and leaves the live sessions alone. This workflow runs when you call it.
 
-If a transfer stops partway through, run `transfers` and then `recover your_operation_id` to check its receipt. Rerun the same command with the same source to reconcile a pending receipt. If the target is missing or differs, the receipt stays pending. Check the target store before using `--new-copy`.
+If a transfer stops partway through, run `transfers` and then `recover your_operation_id` to check its receipt. Rerun the same command with the same source to reconcile a pending receipt. If the target is missing or differs, the receipt stays pending. If you deleted a previously imported session, check the target store and rerun the import with `--new-copy` to create a replacement.
 
 ## Choose a store or shell
 

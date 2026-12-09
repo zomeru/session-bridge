@@ -421,6 +421,10 @@ fn handoff_receipt_can_be_found_after_a_new_invocation() -> Result<()> {
     let receipt = fixture.call(&args)?;
     assert_eq!(receipt["status"], "written");
     assert!(receipt["target_id"].is_null());
+    assert_eq!(
+        read_handoff(&receipt)?["projection"]["native_available"],
+        false
+    );
     assert_eq!(fixture.call(&["transfers"])?[0], receipt);
     let id = receipt["operation"]
         .as_str()
@@ -533,6 +537,20 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
     );
     assert_eq!(fs::read(source)?, before);
     assert_eq!(fs::read_dir(cwd)?.count(), 0);
+    if agent == "codex" {
+        fs::rename(
+            fixture.codex.join("sessions"),
+            fixture.dir.path().join("removed"),
+        )?;
+        let error = call(&args).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("could not be found in the destination catalog")
+        );
+        let replacement = call(&["convert", "claude:fixture", "--to", agent, "--new-copy"])?;
+        assert_ne!(replacement["target_id"], target);
+    }
     Ok(())
 }
 
