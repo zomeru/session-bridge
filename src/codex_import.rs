@@ -18,9 +18,6 @@ use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-const STABLE_CODEX_VERSION: &str = "0.171.0";
-const LINUX_CODEX_VERSION: &str = "0.174.0";
-const WINDOWS_PACKAGED_CODEX_VERSION: &str = "0.173.0-alpha.4.1";
 const MAX_IMPORT_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 8192;
 const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024;
@@ -60,6 +57,36 @@ pub fn validate(messages: &[ProjectedMessage]) -> Result<()> {
             "Codex would change an imported message. Use handoff for this projection."
         );
     }
+    Ok(())
+}
+
+/// Test the installed client's import protocol with synthetic history in a
+/// disposable profile before a caller prepares a real transfer.
+pub fn check_compatibility(exe: &Path) -> Result<()> {
+    let scratch = private_stage()?;
+    let home = scratch.path().join("codex");
+    let cwd = scratch.path().join("workspace");
+    private_directory(&home)?;
+    private_directory(&cwd)?;
+    let messages = [
+        ProjectedMessage {
+            role: Role::User,
+            text: "Session Bridge compatibility check".into(),
+        },
+        ProjectedMessage {
+            role: Role::Assistant,
+            text: "Synthetic import response".into(),
+        },
+    ];
+    import(
+        exe,
+        &home,
+        &cwd,
+        &messages,
+        Some("Synthetic conversation title"),
+        Uuid::new_v4(),
+    )
+    .context("Codex did not pass the disposable native import check")?;
     Ok(())
 }
 
@@ -467,7 +494,10 @@ impl AppServer {
                             break;
                         }
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        let _ = incoming.send(Err(io::ErrorKind::UnexpectedEof.into()));
+                        break;
+                    }
                     Err(error) => {
                         let _ = incoming.send(Err(error));
                         break;
@@ -485,14 +515,6 @@ impl AppServer {
             "clientInfo": {"name": "session_bridge", "title": "Session Bridge", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true}
         }))?;
-        let version = init["userAgent"]
-            .as_str()
-            .and_then(|agent| agent.split_whitespace().next())
-            .and_then(|agent| agent.rsplit_once('/').map(|(_, version)| version));
-        ensure!(
-            supported_protocol_version(version, init["platformOs"].as_str()),
-            "Codex native import supports Codex {STABLE_CODEX_VERSION}, Codex {LINUX_CODEX_VERSION} on Linux, and Windows packaged Codex {WINDOWS_PACKAGED_CODEX_VERSION}. Use handoff with other versions."
-        );
         ensure!(
             path_matches(&init["codexHome"], home),
             "Codex resolved a different home directory"
@@ -513,7 +535,13 @@ impl AppServer {
         self.replies
             .recv_timeout(remaining)
             .context("Codex App Server stopped or timed out")?
-            .map_err(|_| anyhow!("Codex App Server returned an unreadable or oversized reply"))
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    anyhow!("Codex App Server closed its stream")
+                } else {
+                    anyhow!("Codex App Server returned an unreadable or oversized reply")
+                }
+            })
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -606,12 +634,6 @@ impl AppServer {
     }
 }
 
-fn supported_protocol_version(version: Option<&str>, platform: Option<&str>) -> bool {
-    version == Some(STABLE_CODEX_VERSION)
-        || (platform == Some("linux") && version == Some(LINUX_CODEX_VERSION))
-        || (platform == Some("windows") && version == Some(WINDOWS_PACKAGED_CODEX_VERSION))
-}
-
 fn read_reply(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut line = Vec::new();
     let len = reader
@@ -687,28 +709,6 @@ mod tests {
         assert!(verify_readback(&value, "other", cwd, &source).is_err());
         value["thread"]["turns"][0]["items"][1]["type"] = json!("commandExecution");
         assert!(verify_readback(&value, "target", cwd, &source).is_err());
-    }
-
-    #[test]
-    fn protocol_version_gate_recognizes_verified_clients() {
-        assert!(supported_protocol_version(Some("0.171.0"), Some("linux")));
-        assert!(supported_protocol_version(Some("0.174.0"), Some("linux")));
-        assert!(!supported_protocol_version(
-            Some("0.174.0"),
-            Some("windows")
-        ));
-        assert!(supported_protocol_version(
-            Some("0.173.0-alpha.4.1"),
-            Some("windows")
-        ));
-        assert!(!supported_protocol_version(
-            Some("0.173.0-alpha.4.1"),
-            Some("linux")
-        ));
-        assert!(!supported_protocol_version(
-            Some("0.173.0"),
-            Some("windows")
-        ));
     }
 
     #[test]

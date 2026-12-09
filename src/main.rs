@@ -576,7 +576,9 @@ fn execute(
                         roots.codex_sqlite == roots.codex,
                         "native import with a separate CODEX_SQLITE_HOME is unavailable"
                     );
-                    executable(options.to)
+                    let exe = executable(options.to)?;
+                    zomeru_session_bridge::codex_import::check_compatibility(&exe)?;
+                    Ok(exe)
                 })
             }
             Agent::Opencode => zomeru_session_bridge::opencode_import::validate(&plan.messages)
@@ -592,7 +594,7 @@ fn execute(
         match ready {
             Ok(binary) => Some(binary),
             Err(error) => {
-                plan.native_unavailable(error.to_string());
+                plan.native_unavailable(format!("{error:#}"));
                 None
             }
         }

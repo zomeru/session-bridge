@@ -38,7 +38,7 @@ An archive starts with `SBRIDGE1`, followed by size-limited Zstandard JSON with 
 
 ## Write to the right place
 
-Native imports use the supported Codex App Server or OpenCode command. The bridge stages input in a private directory and verifies the target after restarting the client. It records the operation before writing so a matching retry can reconcile an interrupted transfer. The import targets session data. The bridge leaves the agent's databases to the agent.
+Native imports use the Codex App Server or OpenCode command. Before preparing a real Codex transfer, the bridge tests the installed App Server with synthetic history in a disposable profile. The bridge stages input in a private directory and verifies the target after restarting the client. It records the operation before writing so a matching retry can reconcile an interrupted transfer. The bridge leaves the agent's databases to the agent.
 
 The archive and handoff writers sync a temporary file before publishing it under a new name. Checkpoints use SQLite transactions to keep both branches when histories diverge. On Unix, bridge data uses private permissions. On Windows, data inherits permissions from its parent folder.
 

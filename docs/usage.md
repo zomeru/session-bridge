@@ -28,6 +28,8 @@ The default context starts at the last recognized compaction summary. Use `--con
 
 Remove `--dry-run` to create a session in the target client. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume`, or add `--resume` to `convert` to open the session immediately.
 
+For Codex, both preview and conversion first test the installed client with synthetic history in a disposable profile. The test checks import and readback without writing to your Codex history.
+
 ## Hand off or archive a session
 
 `handoff` exports a private context file. Open a new session in the destination client and ask the agent to read the file. For a Claude destination, this is the supported workflow. Review the file first because it can contain project details and sensitive text.
@@ -71,6 +73,6 @@ Run `session-bridge --help` for the full list of commands. Use `--json` for scri
 ## Fix a failed command
 
 - If a session is missing, check `doctor`. If a transcript is changing, wait for the agent to finish its turn and retry.
-- If the import refuses your client version, use a handoff.
+- If the client fails the native import check, use a handoff to carry context into a new session.
 - If search reports a damaged index, close Session Bridge, move its `index.sqlite3` aside, and run `index` again. Checkpoints, receipts, and original sessions live separately.
 - If the target can't use the source workspace path, set `--cwd` to a folder that exists in the target runtime.

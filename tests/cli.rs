@@ -193,15 +193,28 @@ fn claude_assistant_first_codex_preview_adds_a_labeled_opening_turn() -> Result<
     assert_eq!(listed["sessions"][0]["title"], "Saved fixture title");
 
     let args = ["convert", "claude:fixture", "--to", "codex", "--dry-run"];
-    let preview = decode(
-        fixture
-            .command(&args)
-            .env("SESSION_BRIDGE_CODEX_EXE", std::env::current_exe()?)
-            .output()?,
-    )?;
+    let command = |args: &[&str]| -> Result<Output> {
+        Ok(fixture
+            .command(args)
+            .env(
+                "SESSION_BRIDGE_CODEX_EXE",
+                env!("CARGO_BIN_EXE_session-bridge"),
+            )
+            .output()?)
+    };
+    let preview = decode(command(&args)?)?;
     assert_eq!(preview["messages"], 3);
-    assert_eq!(preview["native_available"], true);
     assert_eq!(preview["codex_opening_marker"], true);
+    assert_eq!(preview["native_available"], false);
+    let output = command(&args[..4])?;
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout)?;
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("disposable native import check")
+    );
     assert!(!fixture.dir.path().join("data").exists());
     assert_eq!(fs::read(source)?, original);
     assert_eq!(fs::read_dir(fixture.codex.join("sessions"))?.count(), 0);
@@ -483,6 +496,11 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
         )
     };
     let args = ["convert", "claude:fixture", "--to", agent];
+    if agent == "codex" {
+        let preview = call(&["convert", "claude:fixture", "--to", agent, "--dry-run"])?;
+        assert_eq!(preview["native_available"], true);
+        assert_eq!(fs::read_dir(fixture.codex.join("sessions"))?.count(), 0);
+    }
     let receipt = call(&args)?;
     assert_eq!(receipt["status"], "written");
     assert_eq!(receipt["cwd"], json!(cwd.canonicalize()?));
