@@ -6,7 +6,7 @@ Use this page to see which transfers have been tested and check which store an i
 | --- | --- |
 | Claude Code reads | Fixtures for discovery, titles, compaction, and conversation branches |
 | Codex reads | Plain and Zstandard-compressed rollouts in fixtures. Duplicate rollout IDs require a narrower profile or a native export. |
-| Codex native import | WSL CLI 0.171.0 imported and read back a disposable session. The packaged Windows App Server 0.173.0-alpha.4.1 passed its own import and cold resume probe. |
+| Codex native import | WSL CLI versions 0.171.0 and 0.174.0 imported and read back disposable sessions. The packaged Windows App Server 0.173.0-alpha.4.1 passed its own import and cold resume probe. |
 | OpenCode native import | WSL CLI 2.2.6 imported and read back a disposable session. |
 | Codex or OpenCode to Claude | WSL CLI tests preserved the exported messages in a handoff file. Claude native import is unavailable. |
 | Windows Desktop with WSL2 | The CLI and store inventory passed. Desktop thread visibility and restart still need testing. |

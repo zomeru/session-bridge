@@ -19,6 +19,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 const STABLE_CODEX_VERSION: &str = "0.171.0";
+const LINUX_CODEX_VERSION: &str = "0.174.0";
 const WINDOWS_PACKAGED_CODEX_VERSION: &str = "0.173.0-alpha.4.1";
 const MAX_IMPORT_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 8192;
@@ -490,7 +491,7 @@ impl AppServer {
             .and_then(|agent| agent.rsplit_once('/').map(|(_, version)| version));
         ensure!(
             supported_protocol_version(version, init["platformOs"].as_str()),
-            "Codex native import supports Codex {STABLE_CODEX_VERSION} and Windows packaged Codex {WINDOWS_PACKAGED_CODEX_VERSION}. Use handoff with other versions."
+            "Codex native import supports Codex {STABLE_CODEX_VERSION}, Codex {LINUX_CODEX_VERSION} on Linux, and Windows packaged Codex {WINDOWS_PACKAGED_CODEX_VERSION}. Use handoff with other versions."
         );
         ensure!(
             path_matches(&init["codexHome"], home),
@@ -607,6 +608,7 @@ impl AppServer {
 
 fn supported_protocol_version(version: Option<&str>, platform: Option<&str>) -> bool {
     version == Some(STABLE_CODEX_VERSION)
+        || (platform == Some("linux") && version == Some(LINUX_CODEX_VERSION))
         || (platform == Some("windows") && version == Some(WINDOWS_PACKAGED_CODEX_VERSION))
 }
 
@@ -688,8 +690,13 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_gate_recognizes_windows_packaged_client() {
+    fn protocol_version_gate_recognizes_verified_clients() {
         assert!(supported_protocol_version(Some("0.171.0"), Some("linux")));
+        assert!(supported_protocol_version(Some("0.174.0"), Some("linux")));
+        assert!(!supported_protocol_version(
+            Some("0.174.0"),
+            Some("windows")
+        ));
         assert!(supported_protocol_version(
             Some("0.173.0-alpha.4.1"),
             Some("windows")
