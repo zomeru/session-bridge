@@ -37,7 +37,7 @@ pub fn validate(messages: &[ProjectedMessage]) -> Result<()> {
         .context("there are no transferable messages")?;
     ensure!(
         first.role == Role::User,
-        "Codex native import requires a user message before any assistant context. Use --add-opening-marker or --mode handoff."
+        "Codex native import requires a user message before any assistant context."
     );
     ensure!(
         messages.len() <= MAX_MESSAGES

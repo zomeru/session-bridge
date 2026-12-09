@@ -178,7 +178,7 @@ fn codex_compressed_session_is_read_and_claude_native_is_explicitly_unavailable(
 }
 
 #[test]
-fn claude_assistant_first_codex_import_preview_requires_opt_in() -> Result<()> {
+fn claude_assistant_first_codex_preview_adds_a_labeled_opening_turn() -> Result<()> {
     let fixture = Sandbox::new()?;
     let workspace = fixture.cwd();
     let source = fixture.claude_fixture(&[
@@ -192,13 +192,7 @@ fn claude_assistant_first_codex_import_preview_requires_opt_in() -> Result<()> {
     let listed = fixture.call(&["list", "--agent", "claude"])?;
     assert_eq!(listed["sessions"][0]["title"], "Saved fixture title");
 
-    let mut args = vec!["convert", "claude:fixture", "--to", "codex", "--dry-run"];
-    let original_preview = fixture.call(&args)?;
-    assert_eq!(original_preview["messages"], 2);
-    assert_eq!(original_preview["native_available"], false);
-    assert_eq!(original_preview["codex_opening_marker"], false);
-
-    args.push("--add-opening-marker");
+    let args = ["convert", "claude:fixture", "--to", "codex", "--dry-run"];
     let preview = decode(
         fixture
             .command(&args)
@@ -495,6 +489,9 @@ fn live_cli_round_trip(agent: &str, variable: &str) -> Result<()> {
     assert_eq!(call(&args)?, receipt);
     let target = receipt["target_id"].as_str().context("missing native ID")?;
     let key = target_key(agent, &receipt)?;
+    let catalog = call(&["list", "--agent", agent])?;
+    assert_eq!(catalog["sessions"][0]["id"], target);
+    assert_eq!(catalog["sessions"][0]["title"], title);
     assert_eq!(call(&["inspect", &key])?["source"]["title"], title);
     let resume = call(&["resume", &key, "--print-command"])?;
     assert_eq!(resume["args"][1], target);

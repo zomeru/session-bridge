@@ -14,13 +14,13 @@ session-bridge list --agent claude
 
 ## Move a session
 
-Copy a Claude ID from `list` and replace `your_session_id` below. The dry run shows what fits in the import and what gets skipped.
+Copy a Claude ID from `list` and replace `your_session_id` below. This creates an entry in your Codex session history.
 
 ```sh
-session-bridge convert claude:your_session_id --to codex --dry-run
+session-bridge convert claude:your_session_id --to codex
 ```
 
-If the preview works for you, remove `--dry-run`. For a history that starts with an assistant message, `--add-opening-marker` lets Codex keep that first message by adding a labeled opening turn. Copy the `target_id` from the receipt and use it with `session-bridge resume codex:your_target_id`.
+Use the `target_id` from the receipt with `session-bridge resume codex:your_target_id`. Add `--resume` to the conversion to open the new session immediately, or `--dry-run` to preview the messages and omissions.
 
 For Codex to Claude, use `session-bridge handoff codex:your_session_id --to claude`. Review the file at the `handoff` path, then open a new Claude session in your project and ask it to read the file as context.
 

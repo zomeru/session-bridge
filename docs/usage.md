@@ -24,13 +24,13 @@ session-bridge convert claude:your_session_id --to codex --dry-run
 session-bridge resume codex:your_target_id --print-command
 ```
 
-The default context starts at the last recognized compaction summary. Use `--context all` to include earlier events on the retained branch. If Codex needs a leading user turn, add `--add-opening-marker`. This adds a labeled bridge message and keeps the original messages in order. Look for `codex_opening_marker: true` in the preview and receipt.
+The default context starts at the last recognized compaction summary. Use `--context all` to include earlier events on the retained branch. If the history starts with an assistant message, Session Bridge adds a labeled opening turn for Codex and keeps the original messages in order. The preview and receipt report this as `codex_opening_marker: true`.
 
-Remove `--dry-run` to write a fresh native session. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume` and drop `--print-command` when you want to launch the agent. The import checks the installed client version when it runs.
+Remove `--dry-run` to create a session in the target client. Codex and OpenCode imports carry over the source title when available. Use the `target_id` with `resume`, or add `--resume` to `convert` to open the session immediately.
 
 ## Hand off or archive a session
 
-For a Claude destination, save a handoff and read it in a new Claude Code session. Review the file first because it can contain project details and sensitive text.
+`handoff` exports a private context file. Open a new session in the destination client and ask the agent to read the file. For a Claude destination, this is the supported workflow. Review the file first because it can contain project details and sensitive text.
 
 ```sh
 session-bridge handoff codex:your_session_id --to claude
@@ -71,6 +71,6 @@ Run `session-bridge --help` for the full list of commands. Use `--json` for scri
 ## Fix a failed command
 
 - If a session is missing, check `doctor`. If a transcript is changing, wait for the agent to finish its turn and retry.
-- If the import refuses your client version, use a handoff. If Codex asks for a user turn first, try `--add-opening-marker` on the dry run.
+- If the import refuses your client version, use a handoff.
 - If search reports a damaged index, close Session Bridge, move its `index.sqlite3` aside, and run `index` again. Checkpoints, receipts, and original sessions live separately.
 - If the target can't use the source workspace path, set `--cwd` to a folder that exists in the target runtime.

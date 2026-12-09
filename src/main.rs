@@ -67,7 +67,7 @@ enum Action {
         #[command(flatten)]
         options: ConvertOptions,
     },
-    /// Save a private context file for use in another client.
+    /// Export a private context file for use in a new session.
     Handoff {
         session: String,
         #[arg(long)]
@@ -98,8 +98,7 @@ enum Action {
         cwd: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
-        /// Allow a labeled import marker before assistant-first Codex history.
-        #[arg(long, requires = "to")]
+        #[arg(long, requires = "to", hide = true)]
         add_opening_marker: bool,
     },
     /// List transfer receipts.
@@ -148,8 +147,7 @@ struct ConvertOptions {
     dry_run: bool,
     #[arg(long)]
     new_copy: bool,
-    /// Allow a labeled import marker before assistant-first Codex history.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     add_opening_marker: bool,
     #[arg(long, conflicts_with_all = ["dry_run"])]
     resume: bool,
@@ -566,7 +564,7 @@ fn execute(
         options.context,
         options.cwd.as_deref(),
     )?;
-    if options.add_opening_marker {
+    if options.add_opening_marker || (mode == Mode::Native && options.to == Agent::Codex) {
         plan.add_codex_opening_marker()?;
     }
     let binary = if mode == Mode::Native && options.to != Agent::Claude {
